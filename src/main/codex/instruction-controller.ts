@@ -48,6 +48,7 @@ export class InstructionController extends EventEmitter {
   #modelsAt = 0;
   #telemetryStarted = false;
   #lastError: string | null = null;
+  #lastErrorScope: string | null = null;
   #lastThreadId: string | null = null;
 
   constructor(
@@ -71,10 +72,10 @@ export class InstructionController extends EventEmitter {
       this.#service.setLiveRateLimits(rateLimits);
     });
     this.#client.on("rate-limit-error", (error: unknown) => {
-      this.#reportClientError("Codex 사용량을 확인하지 못했습니다", error);
+      this.#reportClientError("Codex 사용량을 확인하지 못했습니다", error, false);
     });
     this.#client.on("transport-error", (error: unknown) => {
-      this.#reportClientError("Codex App Server 연결이 끊겼습니다", error);
+      this.#reportClientError("Codex App Server 연결이 끊겼습니다", error, true);
     });
   }
 
@@ -155,26 +156,30 @@ export class InstructionController extends EventEmitter {
   #ensureTelemetry(): void {
     if (this.#telemetryStarted) return;
     this.#telemetryStarted = true;
-    this.#client.startRateLimitTelemetry(RATE_LIMIT_POLL_MS, {
-      skipInitialPoll: this.#hasUnexpiredCachedRateLimits(),
-    });
+    // The disk cache only ever holds the weekly bucket, and the rollout fallback
+    // does not carry the session window at all, so skipping the first poll would
+    // leave the session gauge blank for a full interval.
+    this.#client.startRateLimitTelemetry(RATE_LIMIT_POLL_MS);
   }
 
-  #hasUnexpiredCachedRateLimits(now = Date.now()): boolean {
-    const cached = this.#rateCache.load();
-    if (!cached) return false;
-    return cached.rateLimits.some((rate) => rate.resetsAt !== null && rate.resetsAt > now);
-  }
-
-  #reportClientError(scope: string, error: unknown): void {
+  /**
+   * `affectsTurns` separates the two failure kinds. A rate-limit read failing
+   * says nothing about a turn that is still running, so marking those threads
+   * as errored would report a healthy instruction as failed. Transport loss does
+   * kill the turns, and it also has to surface when no instruction was ever sent
+   * — that is the most common way the App Server fails.
+   */
+  #reportClientError(scope: string, error: unknown, affectsTurns: boolean): void {
     const detail = error instanceof Error ? error.message : String(error);
     const message = `${scope}: ${detail}`;
-    if (message === this.#lastError) return;
+    if (scope === this.#lastErrorScope && message === this.#lastError) return;
     this.#lastError = message;
-    const threadIds = this.#runningThreads.size
+    this.#lastErrorScope = scope;
+
+    const threadIds = affectsTurns && this.#runningThreads.size
       ? [...this.#runningThreads]
       : [this.#lastThreadId];
-    this.#runningThreads.clear();
+    if (affectsTurns) this.#runningThreads.clear();
     for (const threadId of threadIds) {
       this.emit("status", {
         threadId,

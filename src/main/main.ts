@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   app,
@@ -289,9 +289,12 @@ function applyViewState(nextFolded: boolean, nextExpanded: boolean, push: boolea
   refreshTrayMenu();
 }
 
-function raiseWindow(window: BrowserWindow): void {
+// `deliberate` marks a gesture the user just made — a shortcut relaunch, a tray
+// click. The cooldown exists to stop the guard from stealing z-order on its own,
+// not to ignore the user.
+function raiseWindow(window: BrowserWindow, deliberate = false): void {
   const now = Date.now();
-  if (now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS) return;
+  if (!deliberate && now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS) return;
   lastMoveTopAt = now;
   window.moveTop();
 }
@@ -316,7 +319,7 @@ function enforceWindowPresence(forceRaise = false): void {
   if (!window.isAlwaysOnTop()) window.setAlwaysOnTop(true, TOPMOST_LEVEL);
   reposition();
   if (!window.isVisible() && !window.webContents.isLoading()) window.showInactive();
-  if (forceRaise) raiseWindow(window);
+  if (forceRaise) raiseWindow(window, true);
 }
 
 function startWindowGuard(): void {
@@ -336,14 +339,17 @@ function setNotchHidden(hidden: boolean): void {
   if (hidden) {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
   } else {
-    ensureWindow();
+    const window = ensureWindow();
+    if (window) raiseWindow(window, true);
   }
   refreshTrayMenu();
 }
 
-function trayIcon(): Electron.NativeImage {
+function trayIcon(): Electron.NativeImage | null {
   const icon = nativeImage.createFromPath(path.join(__dirname, "../renderer/codex-logo.png"));
-  return icon.isEmpty() ? icon : icon.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE });
+  // An empty image still constructs a Tray, which would leave an invisible entry
+  // that `close` hides into. Better to have no tray and let `close` quit.
+  return icon.isEmpty() ? null : icon.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE });
 }
 
 function refreshTrayMenu(): void {
@@ -373,8 +379,13 @@ function refreshTrayMenu(): void {
 
 function createTray(): void {
   if (tray) return;
+  const icon = trayIcon();
+  if (!icon) {
+    console.error("Codex Notch tray icon asset is missing; closing the window will quit");
+    return;
+  }
   try {
-    tray = new Tray(trayIcon());
+    tray = new Tray(icon);
   } catch (error: unknown) {
     console.error("Unable to create the Codex Notch tray icon", error);
     return;
@@ -490,10 +501,19 @@ if (!singleInstance) {
   app.setAppUserModelId("dev.codexnotch.windows");
 
   app.whenReady().then(() => {
+    const hadPreferences = existsSync(preferencesPath());
     preferences = loadPreferences();
     folded = preferences.folded;
     expanded = preferences.expanded;
-    if (preferences.launchAtLogin) configureLoginLaunch();
+    if (preferences.launchAtLogin) {
+      configureLoginLaunch();
+    } else if (!hadPreferences) {
+      // Earlier builds registered autostart without asking. On the first run that
+      // knows about the preference, undo that once so the tray checkbox and the
+      // registry agree.
+      clearLoginLaunch();
+      savePreferences();
+    }
     mainWindow = createWindow();
     createTray();
     notifier = new NotchNotifier((threadId) => void openThread(threadId));

@@ -102,10 +102,10 @@ test("dispatches a completed session directly to the selected Codex thread", asy
 
 test("starts rate-limit telemetry only once a model list is requested", async () => {
   class TelemetryClient extends EventEmitter {
-    readonly telemetry: Array<{ intervalMs: number; skipInitialPoll: boolean }> = [];
+    readonly telemetry: number[] = [];
 
-    startRateLimitTelemetry(intervalMs: number, options: { skipInitialPoll?: boolean } = {}): void {
-      this.telemetry.push({ intervalMs, skipInitialPoll: options.skipInitialPoll === true });
+    startRateLimitTelemetry(intervalMs: number): void {
+      this.telemetry.push(intervalMs);
     }
 
     async listModels(): Promise<ModelOption[]> {
@@ -135,7 +135,10 @@ test("starts rate-limit telemetry only once a model list is requested", async ()
 
   assert.equal(client.telemetry.length, 0);
   await controller.models();
-  assert.deepEqual(client.telemetry, [{ intervalMs: 300_000, skipInitialPoll: true }]);
+  // The first poll is never skipped: the disk cache only holds the weekly bucket
+  // and the rollout fallback has no session window, so skipping it would leave
+  // the session gauge blank for a whole interval after start-up.
+  assert.deepEqual(client.telemetry, [300_000]);
   await controller.models(true);
   assert.equal(client.telemetry.length, 1);
   controller.dispose();

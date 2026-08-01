@@ -145,10 +145,17 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   assert.match(main, /window\.on\("hide",[\s\S]{0,80}userHidden/);
   assert.match(main, /PREFERENCES_FILE = "notch-preferences\.json"/);
   assert.match(main, /launchAtLogin: false/);
-  assert.match(main, /preferences\.launchAtLogin\)\s+configureLoginLaunch\(\)/);
+  assert.match(main, /if \(preferences\.launchAtLogin\)\s*\{\s*configureLoginLaunch\(\)/);
+  // A build that predates the preference registered autostart silently, so the
+  // first run that knows about it has to undo that once.
+  assert.match(main, /else if \(!hadPreferences\)\s*\{\s*[\s\S]{0,400}?clearLoginLaunch\(\)/);
   assert.match(main, /openAtLogin: false/);
   assert.match(main, /"DELETE",[\s\S]{0,40}WINDOWS_RUN_KEY/);
-  assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window\)/);
+  // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown;
+  // the periodic guard never does.
+  assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window, true\)/);
+  assert.match(main, /function raiseWindow\(window, deliberate = false\)/);
+  assert.match(main, /if \(!deliberate && now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS\)/);
   assert.match(main, /MOVE_TOP_COOLDOWN_MS = 60_000/);
   assert.match(main, /BOUNDS_TOLERANCE_PX = 2/);
   assert.match(main, /appliedShapeFolded === folded\)\s+return/);

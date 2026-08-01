@@ -37,7 +37,6 @@ const elements = {
   compactLine: document.querySelector<HTMLElement>("#compact-line")!,
   detail: document.querySelector<HTMLElement>("#detail")!,
   limitRing: document.querySelector<HTMLElement>("#limit-ring")!,
-  limitLiquid: document.querySelector<HTMLElement>("#limit-liquid")!,
   limitValue: document.querySelector<HTMLElement>("#limit-value")!,
   connectionState: document.querySelector<HTMLElement>("#connection-state")!,
   sessionsList: document.querySelector<HTMLElement>("#sessions-list")!,
@@ -218,6 +217,7 @@ let modelLoadError: string | null = null;
 let models: ModelOption[] = [];
 const controlPreferences = new Map<string, { model: string; effort: string }>();
 const instructionStatuses = new Map<string, InstructionStatus>();
+let transportError: string | null = null;
 let artifactAction: {
   sessionId: string;
   message: string;
@@ -229,15 +229,14 @@ const FOLD_ANIMATION_MS = 280;
 const MODEL_REFRESH_MS = 60_000;
 const MINUTE_TEXT_REFRESH_MS = 60_000;
 const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
-const LIQUID_WAVE_PATTERN_COUNT = 4;
-const LIQUID_MAX_MOTION_SESSIONS = 8;
 const BASE_PHASE_FONT_SIZE = 12;
 const MIN_PHASE_FONT_SIZE = 8.5;
 const measureCanvas = document.createElement("canvas");
 const measureContext = measureCanvas.getContext("2d");
-let lastLiquidWavePattern = 0;
-let liquidSloshTimer = 0;
-let liquidMotionSessionCount = 0;
+// One gauge instance owns the SVG; the renderer only pushes level, tone and
+// activity into it. `#limit-value` stays in the markup and floats above it.
+const limitGauge = createLiquidGauge({ vessel: "circle", size: 54 });
+elements.limitRing.prepend(limitGauge.element);
 
 function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -611,7 +610,9 @@ function renderControls(session: SessionProgress | null): void {
             ? "계속하기"
             : "보내기");
 
-  const message = modelLoadError
+  const message = transportError
+    ? transportError
+    : modelLoadError
     ? modelLoadError
     : modelsLoading
       ? "모델 목록을 불러오는 중입니다."
@@ -1042,114 +1043,12 @@ function usagePalette(remaining: number): { color: string; rgb: string; band: st
   return { color: "#91abc5", rgb: "145, 171, 197", band: "high" };
 }
 
-function nextLiquidWavePattern(): number {
-  let pattern = Math.floor(Math.random() * LIQUID_WAVE_PATTERN_COUNT) + 1;
-  if (pattern === lastLiquidWavePattern) {
-    pattern = (pattern % LIQUID_WAVE_PATTERN_COUNT) + 1;
-  }
-  return pattern;
-}
-
-function liquidMotionProfile(activeSessions: number): {
-  durationMs: number;
-  x: number;
-  y: number;
-  tilt: number;
-  stretch: number;
-  compress: number;
-} {
-  const intensity = Math.max(1, Math.min(LIQUID_MAX_MOTION_SESSIONS, Math.floor(activeSessions)));
-  const step = intensity - 1;
-  return {
-    durationMs: Math.max(620, 1_600 - step * 140),
-    x: 1.8 + step * 0.45,
-    y: 1.1 + step * 0.25,
-    tilt: 3 + step * 0.65,
-    stretch: 1.035 + step * 0.01,
-    compress: 0.975 - step * 0.008,
-  };
-}
-
-function setLiquidMotionProfile(activeSessions: number): number {
-  const profile = liquidMotionProfile(activeSessions);
-  const cssNumber = (value: number): string => String(Number(value.toFixed(3)));
-  setCssVar(elements.limitRing, "--liquid-slosh-duration", `${profile.durationMs}ms`);
-  setCssVar(elements.limitRing, "--slosh-x", `${cssNumber(profile.x)}px`);
-  setCssVar(elements.limitRing, "--slosh-x-neg", `${cssNumber(-profile.x)}px`);
-  setCssVar(elements.limitRing, "--slosh-y", `${cssNumber(profile.y)}px`);
-  setCssVar(elements.limitRing, "--slosh-y-neg", `${cssNumber(-profile.y)}px`);
-  setCssVar(elements.limitRing, "--slosh-tilt", `${cssNumber(profile.tilt)}deg`);
-  setCssVar(elements.limitRing, "--slosh-tilt-neg", `${cssNumber(-profile.tilt)}deg`);
-  setCssVar(elements.limitRing, "--slosh-stretch", cssNumber(profile.stretch));
-  setCssVar(elements.limitRing, "--slosh-compress", cssNumber(profile.compress));
-  return profile.durationMs;
-}
-
-function stopLiquidSlosh(): void {
-  window.clearTimeout(liquidSloshTimer);
-  liquidSloshTimer = 0;
-  elements.limitRing.classList.remove("liquid-sloshing");
-  delete elements.limitRing.dataset.wave;
-}
-
-function triggerLiquidSlosh(): void {
-  if (liquidMotionSessionCount <= 0) {
-    stopLiquidSlosh();
-    return;
-  }
-
-  const pattern = nextLiquidWavePattern();
-  lastLiquidWavePattern = pattern;
-  window.clearTimeout(liquidSloshTimer);
-  elements.limitRing.classList.remove("liquid-sloshing");
-  void elements.limitLiquid.offsetWidth;
-  elements.limitRing.dataset.wave = String(pattern);
-  elements.limitRing.classList.add("liquid-sloshing");
-  const durationMs = liquidMotionProfile(liquidMotionSessionCount).durationMs;
-  liquidSloshTimer = window.setTimeout(() => {
-    liquidSloshTimer = 0;
-    if (liquidMotionSessionCount > 0) triggerLiquidSlosh();
-  }, durationMs);
-}
-
-function updateLiquidMotion(activeSessions: number): void {
-  const nextCount = Math.max(0, Math.floor(activeSessions));
-  const countChanged = nextCount !== liquidMotionSessionCount;
-  liquidMotionSessionCount = nextCount;
-  setData(elements.limitRing, "activeSessions", String(nextCount));
-
-  if (nextCount === 0) {
-    setData(elements.limitRing, "liquidMotion", "idle");
-    stopLiquidSlosh();
-    return;
-  }
-
-  setData(elements.limitRing, "liquidMotion", "active");
-  setData(elements.limitRing, "liquidIntensity", String(Math.min(nextCount, LIQUID_MAX_MOTION_SESSIONS)));
-  setLiquidMotionProfile(nextCount);
-  if (countChanged || liquidSloshTimer === 0) triggerLiquidSlosh();
-}
-
 function activeLiquidSessionCount(): number {
   const activeSessions = snapshot.sessions.filter(
     (session) => session.mode === "thinking" || session.mode === "working",
   ).length;
   if (activeSessions > 0) return activeSessions;
   return snapshot.mode === "thinking" || snapshot.mode === "working" ? 1 : 0;
-}
-
-function updateLiquidUsage(remaining: number | null): void {
-  if (remaining === null) {
-    setData(elements.limitRing, "hasRate", "false");
-    setData(elements.limitRing, "liquidEmpty", "true");
-    setCssVar(elements.limitRing, "--liquid-level", "0%");
-    return;
-  }
-
-  const level = Math.max(0, Math.min(100, remaining));
-  setData(elements.limitRing, "hasRate", "true");
-  setData(elements.limitRing, "liquidEmpty", String(level <= 0.01));
-  setCssVar(elements.limitRing, "--liquid-level", `${level}%`);
 }
 
 function rateColor(remaining: number): string {
@@ -1254,7 +1153,7 @@ function render(): void {
   // attention glow and the fold control) is kept while the sorts, render keys,
   // and the slosh chain below are parked until the notch opens again.
   if (folded && !foldTransition) {
-    updateLiquidMotion(0);
+    limitGauge.setActive(false);
     return;
   }
 
@@ -1288,7 +1187,9 @@ function render(): void {
   setHidden(elements.instructionForm, subtaskOnlyView);
   if (subtaskOnlyView) modelPopoverOpen = false;
   setText(elements.connectionState,
-    subtaskOnlyView
+    transportError
+      ? "연결 끊김"
+      : subtaskOnlyView
       ? "본작업 연결 대기"
       : displaySession?.access === "localOnly"
       ? "로컬 미리보기"
@@ -1313,14 +1214,21 @@ function render(): void {
   setHidden(elements.limitValue, !rate);
   setText(elements.limitValue, rate ? `${Math.round(remaining)}%` : "");
   const usage = rate ? usagePalette(remaining) : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
-  const usageProgress = `${Math.max(0, Math.min(100, remaining))}%`;
-  setCssVar(elements.limitRing, "--usage-progress", usageProgress);
-  setCssVar(elements.limitRing, "--usage-color", usage.color);
-  setCssVar(elements.limitRing, "--usage-rgb", usage.rgb);
+  setData(elements.limitRing, "hasRate", String(Boolean(rate)));
   setData(elements.limitRing, "usageBand", usage.band);
-  updateLiquidUsage(rate ? remaining : null);
+
+  // The liquid carries the remaining limit and the ring carries the plan, so the
+  // two stop encoding the same number the way the old conic ring did.
   const liquidActiveSessions = rate && remaining > 0.01 ? activeLiquidSessionCount() : 0;
-  updateLiquidMotion(liquidActiveSessions);
+  const gaugePlan = displaySession?.plan ?? [];
+  limitGauge.setTone(usage.color, usage.rgb);
+  limitGauge.setLevel(rate ? remaining / 100 : 0);
+  limitGauge.setArc(
+    gaugePlan.length > 0
+      ? gaugePlan.filter((step) => step.status === "completed").length / gaugePlan.length
+      : null,
+  );
+  limitGauge.setActive(liquidActiveSessions > 0);
   const rateLabel = rate ? ratePeriodLabel(rate) : "사용량";
   const activeSessionLabel = liquidActiveSessions > 0 ? ` · 활성 세션 ${liquidActiveSessions}개` : "";
   setTitle(elements.limitRing, rate
@@ -1578,7 +1486,29 @@ window.codexNotch.onSnapshot((next) => {
 
 window.codexNotch.onInstructionStatus((status) => {
   if (status.threadId) instructionStatuses.set(status.threadId, status);
+  // App Server failures before any instruction was sent carry no thread, and
+  // dropping them here is exactly the case where the user most needs to know.
+  else if (status.state === "error") transportError = status.message;
+  if (status.threadId && status.state !== "error") transportError = null;
   scheduleRender();
+});
+
+// The main process owns folded/expanded across restarts and can change them from
+// the tray. Without this the window would be sized for one state while the
+// renderer drew another, leaving the transparent remainder eating clicks.
+window.codexNotch.onViewState((state) => {
+  if (foldTransition) return;
+  if (state.expanded !== expanded) {
+    expanded = state.expanded;
+    if (!expanded) modelPopoverOpen = false;
+    document.body.classList.toggle("expanded", expanded);
+  }
+  if (state.folded !== folded) {
+    folded = state.folded;
+    document.body.classList.toggle("folded", folded);
+    document.body.classList.remove("folding-in", "folding-out");
+  }
+  render();
 });
 
 void refreshModels();
