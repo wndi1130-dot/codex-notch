@@ -15,6 +15,7 @@ import {
 import type {
   AgentVendor,
   InstructionRequest,
+  InstructionResult,
   InstructionStatus,
   NotchSnapshot,
   NotchState,
@@ -23,6 +24,16 @@ import type {
 import { InstructionController } from "./codex/instruction-controller";
 import { CodexService } from "./codex/codex-service";
 import { ClaudeService } from "./claude/claude-service";
+import {
+  claudeHome,
+  clear as clearClaudeInstruction,
+  enqueue as enqueueClaudeInstruction,
+  isExpired as claudeInstructionExpired,
+  isNotchHookInstalled,
+  MAX_CLAUDE_INSTRUCTION_LENGTH,
+  peek as peekClaudeInstruction,
+  type EnqueueRejection,
+} from "./claude/claude-instruction-queue";
 import { buildNotchState, notchStateSignature } from "./notch-state";
 import {
   loginLaunchSpec,
@@ -53,6 +64,12 @@ const RENDERER_RETRY_DELAYS_MS = [250, 1_000, 4_000];
 const RENDERER_RETRY_LIMIT = 5;
 const PREFERENCES_FILE = "notch-preferences.json";
 const TRAY_ICON_SIZE = 16;
+const CLAUDE_QUEUE_POLL_MS = 2_000;
+const CLAUDE_INSTRUCTION_REJECTIONS: Record<EnqueueRejection, string> = {
+  invalidSession: "이 Claude 세션에는 지시를 보낼 수 없습니다.",
+  empty: "지시 내용을 입력하세요.",
+  tooLong: `간단 지시는 ${MAX_CLAUDE_INSTRUCTION_LENGTH}자까지 입력할 수 있습니다.`,
+};
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -66,6 +83,7 @@ let lastMoveTopAt = 0;
 let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
+let claudeQueueWatch: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
 const claudeService = new ClaudeService();
 const instructionController = new InstructionController(codexService);
@@ -134,6 +152,118 @@ function instructionRequest(value: unknown): InstructionRequest {
 
 function agentVendor(value: unknown): AgentVendor | null {
   return value === "codex" || value === "claude" ? value : null;
+}
+
+function sendInstructionStatus(status: InstructionStatus): void {
+  mainWindow?.webContents.send("notch:instruction-status", status);
+}
+
+/** Which agent owns a session id, read off the snapshot that lists it. */
+function sessionVendor(sessionId: string): AgentVendor | null {
+  for (const [vendor, snapshot] of agentSnapshots) {
+    if (snapshot.sessions.some((session) => session.threadId === sessionId)) return vendor;
+  }
+  return null;
+}
+
+// The hook deletes the queue file the moment it hands the text over, so the file
+// disappearing is the only delivery signal the notch can observe.
+const pendingClaudeInstructions = new Map<string, number>();
+
+function pollClaudeInstructions(): void {
+  const home = claudeHome();
+  const now = Date.now();
+  for (const [sessionId, queuedAt] of pendingClaudeInstructions) {
+    const entry = peekClaudeInstruction(home, sessionId);
+    if (!entry || entry.queuedAt !== queuedAt) {
+      pendingClaudeInstructions.delete(sessionId);
+      sendInstructionStatus({
+        threadId: sessionId,
+        state: "completed",
+        message: "Claude에 지시를 전달했습니다.",
+        model: null,
+        effort: null,
+        updatedAt: now,
+      });
+      continue;
+    }
+    if (!claudeInstructionExpired(entry, now)) continue;
+    pendingClaudeInstructions.delete(sessionId);
+    clearClaudeInstruction(home, sessionId);
+    sendInstructionStatus({
+      threadId: sessionId,
+      state: "error",
+      message: "예약한 지시가 전달되지 않아 취소했습니다.",
+      model: null,
+      effort: null,
+      updatedAt: now,
+    });
+  }
+  if (!pendingClaudeInstructions.size) stopClaudeQueueWatch();
+}
+
+function startClaudeQueueWatch(): void {
+  if (claudeQueueWatch) return;
+  claudeQueueWatch = setInterval(pollClaudeInstructions, CLAUDE_QUEUE_POLL_MS);
+}
+
+function stopClaudeQueueWatch(): void {
+  if (claudeQueueWatch) clearInterval(claudeQueueWatch);
+  claudeQueueWatch = null;
+}
+
+/**
+ * Claude Code has no control pipe and no listening port, so nothing can push into
+ * a running session. Its `Stop` hook is the one non-invasive way in: the notch
+ * writes the instruction to a queue file and the hook feeds it to the next turn.
+ */
+function submitClaudeInstruction(request: InstructionRequest): InstructionResult {
+  const publish = (result: InstructionResult): InstructionResult => {
+    sendInstructionStatus({
+      threadId: request.sessionId,
+      state: result.state,
+      message: result.message,
+      model: request.model || null,
+      effort: request.effort || null,
+      updatedAt: Date.now(),
+    });
+    return result;
+  };
+
+  const home = claudeHome();
+  // Without the hook the queue file is never read, so an accepted instruction
+  // would silently go nowhere.
+  if (!isNotchHookInstalled(home)) {
+    return publish({
+      accepted: false,
+      state: "blocked",
+      message: "노치 훅이 설치되지 않았습니다.",
+    });
+  }
+
+  let result;
+  try {
+    result = enqueueClaudeInstruction(home, request.sessionId, request.text, Date.now());
+  } catch (error: unknown) {
+    return publish({
+      accepted: false,
+      state: "error",
+      message: error instanceof Error
+        ? `지시를 예약하지 못했습니다: ${error.message}`
+        : "지시를 예약하지 못했습니다.",
+    });
+  }
+  if (!result.ok) {
+    return publish({
+      accepted: false,
+      state: "error",
+      message: CLAUDE_INSTRUCTION_REJECTIONS[result.reason],
+    });
+  }
+
+  pendingClaudeInstructions.set(request.sessionId, result.entry.queuedAt);
+  startClaudeQueueWatch();
+  return publish({ accepted: true, state: "queued", message: "다음 턴에 전달됩니다." });
 }
 
 function notchState(): NotchState {
@@ -556,7 +686,7 @@ if (!singleInstance) {
       notifier?.handle(snapshot);
     });
     instructionController.on("status", (status: InstructionStatus) => {
-      mainWindow?.webContents.send("notch:instruction-status", status);
+      sendInstructionStatus(status);
     });
     claudeService.on("snapshot", (snapshot: NotchSnapshot) => {
       agentSnapshots.set(snapshot.vendor, snapshot);
@@ -582,8 +712,12 @@ if (!singleInstance) {
     });
     ipcMain.handle("notch:get-models", (_event, force: unknown) =>
       instructionController.models(force === true));
-    ipcMain.handle("notch:send-instruction", (_event, value: unknown) =>
-      instructionController.submit(instructionRequest(value)));
+    ipcMain.handle("notch:send-instruction", (_event, value: unknown) => {
+      const request = instructionRequest(value);
+      return sessionVendor(request.sessionId) === "claude"
+        ? submitClaudeInstruction(request)
+        : instructionController.submit(request);
+    });
     ipcMain.handle("notch:set-expanded", (_event, value: unknown) => {
       if (folded) return;
       applyViewState(false, value === true, false);
@@ -636,6 +770,7 @@ if (!singleInstance) {
   app.on("before-quit", () => {
     quitting = true;
     stopWindowGuard();
+    stopClaudeQueueWatch();
     notifier?.dispose();
     notifier = null;
     codexService.stop();

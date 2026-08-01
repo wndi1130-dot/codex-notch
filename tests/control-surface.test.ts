@@ -123,7 +123,9 @@ test("groups compact read-only subtasks beneath their main task", async () => {
   assert.match(html, /<span class="eyebrow">작업 구조<\/span>[\s\S]*<h2>본작업<\/h2>/);
   assert.match(renderer, /function createSubtaskRow\([\s\S]*dataset\.detailControls = "false"/);
   assert.match(renderer, /function groupedSessions\([\s\S]*createSessionGroup\(group\.root, group\.children\)/);
-  assert.match(renderer, /setHidden\(elements\.modelToggle, subtaskOnlyView\)/);
+  // The model/EFFORT picker talks to the Codex App Server, so it has no meaning
+  // on the Claude notch and is hidden there rather than shown disabled.
+  assert.match(renderer, /setHidden\(elements\.modelToggle, subtaskOnlyView \|\| isClaudeNotch\(\)\)/);
   assert.match(renderer, /setHidden\(elements\.activityGrid, subtaskOnlyView\)/);
   assert.match(renderer, /setHidden\(elements\.instructionForm, subtaskOnlyView\)/);
   assert.match(styles, /\.subtask-row\s*\{[\s\S]*height:\s*25px/);

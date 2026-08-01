@@ -241,6 +241,10 @@ let artifactAction: {
 } | null = null;
 
 const FOLD_ANIMATION_MS = 280;
+// The Claude notch writes a queue file the Stop hook reads, and the notch is not a
+// window for long input. Codex keeps the App Server's own ceiling.
+const CLAUDE_INSTRUCTION_MAX_LENGTH = 300;
+const CODEX_INSTRUCTION_MAX_LENGTH = 1_200;
 const MODEL_REFRESH_MS = 60_000;
 const MINUTE_TEXT_REFRESH_MS = 60_000;
 const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
@@ -609,7 +613,67 @@ function cycleEffort(direction: -1 | 1): void {
   render();
 }
 
+function isClaudeNotch(): boolean {
+  return snapshot.vendor === "claude";
+}
+
+/**
+ * Codex is driven through its App Server thread, so an instruction needs the
+ * openable thread id. Claude has no such handle — the queue file the Stop hook
+ * reads is named after the session itself.
+ */
+function instructionTargetId(session: SessionProgress | null): string | null {
+  if (!session) return null;
+  return isClaudeNotch() ? session.threadId : session.openThreadId;
+}
+
+function instructionBusy(state: InstructionStatus["state"] | null | undefined): boolean {
+  return state === "queued" || state === "starting" || state === "running";
+}
+
+// Claude has no model-list RPC of its own — that endpoint belongs to the Codex
+// App Server — so the pickers stay out of the way and the card only carries the
+// instruction itself.
+function renderClaudeControls(session: SessionProgress | null): void {
+  const targetThreadId = instructionTargetId(session);
+  const status = targetThreadId ? instructionStatuses.get(targetThreadId) : null;
+  const busy = instructionBusy(status?.state);
+  const activeSession = Boolean(
+    session && (session.mode === "thinking" || session.mode === "working" || session.mode === "waiting"),
+  );
+
+  modelPopoverOpen = false;
+  setHidden(elements.modelPopover, true);
+  elements.modelToggle.disabled = true;
+  elements.modelToggle.setAttribute("aria-expanded", "false");
+  elements.modelPrev.disabled = true;
+  elements.modelNext.disabled = true;
+  elements.effortPrev.disabled = true;
+  elements.effortNext.disabled = true;
+  setText(elements.controlSummary, targetThreadId ? "다음 턴 예약" : "제어할 Claude 작업 없음");
+
+  elements.instructionInput.maxLength = CLAUDE_INSTRUCTION_MAX_LENGTH;
+  elements.instructionInput.disabled = false;
+  elements.instructionSend.disabled =
+    !targetThreadId || busy || !elements.instructionInput.value.trim();
+  setText(elements.instructionSend,
+    status?.state === "queued" ? "예약됨" : status?.state === "starting" ? "전송 중" : "예약");
+
+  const message = status?.message ?? (!targetThreadId
+    ? "지시를 보낼 Claude 작업이 없습니다."
+    : activeSession
+      ? "지금 턴이 끝나면 다음 턴에 전달됩니다."
+      : "다음 턴에 전달됩니다.");
+  setText(elements.instructionStatus, message);
+  setData(elements.instructionStatus, "state", status?.state ?? "idle");
+}
+
 function renderControls(session: SessionProgress | null): void {
+  if (isClaudeNotch()) {
+    renderClaudeControls(session);
+    return;
+  }
+  elements.instructionInput.maxLength = CODEX_INSTRUCTION_MAX_LENGTH;
   const preference = controlPreference(session);
   const targetThreadId = session?.openThreadId ?? null;
   const status = targetThreadId ? instructionStatuses.get(targetThreadId) : null;
@@ -1242,7 +1306,7 @@ function render(): void {
   setText(elements.reasoningDetail, cleanDetail || cleanPhase);
   setTitle(elements.reasoningDetail, rawDetail || rawPhase);
   setText(elements.currentWorkLabel, subtaskOnlyView ? "하위 작업 상태" : "현재 작업");
-  setHidden(elements.modelToggle, subtaskOnlyView);
+  setHidden(elements.modelToggle, subtaskOnlyView || isClaudeNotch());
   setHidden(elements.activityGrid, subtaskOnlyView);
   setHidden(elements.instructionForm, subtaskOnlyView);
   if (subtaskOnlyView) modelPopoverOpen = false;
@@ -1658,29 +1722,34 @@ elements.instructionForm.addEventListener("click", (event) => {
 });
 elements.instructionInput.addEventListener("input", () => {
   const session = currentDisplaySession();
-  const target = session?.openThreadId ?? null;
-  const preference = controlPreference(session);
-  const state = target ? instructionStatuses.get(target)?.state : null;
-  const busy = state === "queued" || state === "starting" || state === "running";
-  const unavailable = modelsLoading || Boolean(modelLoadError) || !preference || !target;
+  const target = instructionTargetId(session);
+  const busy = instructionBusy(target ? instructionStatuses.get(target)?.state : null);
+  const unavailable = isClaudeNotch()
+    ? !target
+    : modelsLoading || Boolean(modelLoadError) || !controlPreference(session) || !target;
   elements.instructionSend.disabled = unavailable || busy || !elements.instructionInput.value.trim();
 });
 elements.instructionForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const claudeNotch = isClaudeNotch();
   const session = currentDisplaySession();
-  const preference = controlPreference(session);
-  const threadId = session?.openThreadId;
+  const preference = claudeNotch ? null : controlPreference(session);
+  const threadId = instructionTargetId(session);
   const text = elements.instructionInput.value.trim();
-  const state = threadId ? instructionStatuses.get(threadId)?.state : null;
-  const busy = state === "queued" || state === "starting" || state === "running";
-  if (!session || !threadId || !preference || !text || busy || modelsLoading || modelLoadError) return;
+  const busy = instructionBusy(threadId ? instructionStatuses.get(threadId)?.state : null);
+  if (!session || !threadId || !text || busy) return;
+  // Claude carries no model or EFFORT choice: the Stop hook resumes the session
+  // exactly as the user left it.
+  if (!claudeNotch && (!preference || modelsLoading || modelLoadError)) return;
+  const model = preference?.model.id ?? session.model ?? "";
+  const effort = preference?.effort ?? session.effort ?? "";
 
   instructionStatuses.set(threadId, {
     threadId,
     state: "starting",
     message: "지시 요청을 확인하는 중입니다.",
-    model: preference.model.id,
-    effort: preference.effort,
+    model,
+    effort,
     updatedAt: Date.now(),
   });
   render();
@@ -1688,15 +1757,15 @@ elements.instructionForm.addEventListener("submit", async (event) => {
     const result = await window.codexNotch.sendInstruction({
       sessionId: session.threadId,
       text,
-      model: preference.model.id,
-      effort: preference.effort,
+      model,
+      effort,
     });
     instructionStatuses.set(threadId, {
       threadId,
       state: result.state,
       message: result.message,
-      model: preference.model.id,
-      effort: preference.effort,
+      model,
+      effort,
       updatedAt: Date.now(),
     });
     if (result.accepted) elements.instructionInput.value = "";
@@ -1705,8 +1774,8 @@ elements.instructionForm.addEventListener("submit", async (event) => {
       threadId,
       state: "error",
       message: error instanceof Error ? error.message : "지시 전송에 실패했습니다.",
-      model: preference.model.id,
-      effort: preference.effort,
+      model,
+      effort,
       updatedAt: Date.now(),
     });
   }

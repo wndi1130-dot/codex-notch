@@ -42,101 +42,131 @@ async function evaluate(expression) {
 }
 
 const result = await evaluate(`(async () => {
-  const savedSnapshot = structuredClone(snapshot);
-  const savedSelection = selectedSessionId;
-  const savedRender = render;
+  const saved = { selectedSessionId, expanded, folded, render, applyState };
+  const savedRender = saved.render;
   let pinnedSnapshot = null;
-  const directId = "019fa6ce-9c15-7193-bc3b-6392929dc91a";
-  const externalId = "019fa721-90da-78c2-9274-f2efa8cb69d6";
-  const baseSession = {
-    title: "project",
-    cwdLabel: "project",
-    mode: "working",
-    phase: "Working",
-    model: null,
-    effort: null,
-    startedAt: Date.now() - 20_000,
-    updatedAt: Date.now(),
-    completedAt: null,
-    attention: null
-  };
-  const direct = {
-    ...baseSession,
-    threadId: directId,
-    detail: "Running the main Codex task",
-    plan: [],
-    diff: { added: 0, removed: 0, files: 0 },
-    origin: "desktop",
-    parentThreadId: null,
-    access: "direct",
-    openThreadId: directId
-  };
-  const external = {
-    ...baseSession,
-    threadId: externalId,
-    detail: "**Auditing delegated Codex output**",
-    plan: [
-      { label: "Collect output", status: "completed" },
-      { label: "Audit evidence", status: "inProgress" }
-    ],
-    diff: { added: 14, removed: 3, files: 2 },
-    origin: "external",
-    parentThreadId: null,
-    access: "localOnly",
-    openThreadId: null
-  };
+  try {
+    // Session rows only exist once the drawer is open — render() returns early
+    // while the notch is folded.
+    if (folded) {
+      await setFolded(false);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
+    if (!expanded) {
+      await setExpanded(true);
+      await new Promise((resolve) => setTimeout(resolve, 420));
+    }
 
-  render = () => {
-    if (pinnedSnapshot) snapshot = pinnedSnapshot;
-    savedRender();
-  };
-  selectedSessionId = null;
-  snapshot = {
-    ...savedSnapshot,
-    connected: true,
-    primarySessionId: directId,
-    mode: direct.mode,
-    phase: direct.phase,
-    detail: direct.detail,
-    elapsedMs: 20_000,
-    attention: null,
-    sessions: [direct, external],
-    updatedAt: Date.now()
-  };
-  pinnedSnapshot = snapshot;
-  render();
-  await new Promise((resolve) => setTimeout(resolve, 80));
+    const directId = "019fa6ce-9c15-7193-bc3b-6392929dc91a";
+    const externalId = "019fa721-90da-78c2-9274-f2efa8cb69d6";
+    const baseSession = {
+      title: "project",
+      cwdLabel: "project",
+      mode: "working",
+      phase: "Working",
+      model: null,
+      effort: null,
+      startedAt: Date.now() - 20_000,
+      updatedAt: Date.now(),
+      completedAt: null,
+      artifacts: [],
+      attention: null,
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null
+    };
+    const direct = {
+      ...baseSession,
+      threadId: directId,
+      detail: "Running the main Codex task",
+      plan: [],
+      diff: { added: 0, removed: 0, files: 0 },
+      origin: "desktop",
+      parentThreadId: null,
+      access: "direct",
+      openThreadId: directId
+    };
+    const external = {
+      ...baseSession,
+      threadId: externalId,
+      detail: "**Auditing delegated Codex output**",
+      plan: [
+        { label: "Collect output", status: "completed" },
+        { label: "Audit evidence", status: "inProgress" }
+      ],
+      diff: { added: 14, removed: 3, files: 2 },
+      origin: "external",
+      parentThreadId: null,
+      access: "localOnly",
+      openThreadId: null
+    };
 
-  const directRow = document.querySelector('[data-thread-id="' + directId + '"]');
-  const externalRow = document.querySelector('[data-thread-id="' + externalId + '"]');
-  const started = performance.now();
-  externalRow.click();
-  const selectionMs = performance.now() - started;
-  await new Promise((resolve) => setTimeout(resolve, 80));
-  const selectedExternalRow = document.querySelector('[data-thread-id="' + externalId + '"]');
+    const baseSnapshot = structuredClone(snapshot);
+    render = () => {
+      if (pinnedSnapshot) snapshot = pinnedSnapshot;
+      savedRender();
+    };
+    // Live IPC would otherwise swap the pinned snapshot back out between renders.
+    applyState = () => {};
+    selectedSessionId = null;
+    pinnedSnapshot = {
+      ...baseSnapshot,
+      vendor: "codex",
+      present: true,
+      connected: true,
+      primarySessionId: directId,
+      mode: direct.mode,
+      phase: direct.phase,
+      detail: direct.detail,
+      elapsedMs: 20_000,
+      attention: null,
+      sessions: [direct, external],
+      artifacts: [],
+      updatedAt: Date.now()
+    };
+    snapshot = pinnedSnapshot;
+    render();
+    await new Promise((resolve) => setTimeout(resolve, 80));
 
-  const inspected = {
-    selectionMs,
-    selectedSessionId,
-    directOpenButtons: directRow.querySelectorAll(".session-open").length,
-    externalOpenButtons: externalRow.querySelectorAll(".session-open").length,
-    externalBadge: externalRow.querySelector(".session-access-badge")?.textContent,
-    externalSelected: selectedExternalRow?.classList.contains("selected") ?? false,
-    centerSummary: document.querySelector("#phase").textContent,
-    connectionState: document.querySelector("#connection-state").textContent,
-    planProgress: document.querySelector("#plan-progress").textContent,
-    diffAdded: document.querySelector("#diff-added").textContent,
-    diffRemoved: document.querySelector("#diff-removed").textContent,
-    diffFiles: document.querySelector("#diff-files").textContent
-  };
+    const directRow = document.querySelector('[data-thread-id="' + directId + '"]');
+    const externalRow = document.querySelector('[data-thread-id="' + externalId + '"]');
+    const started = performance.now();
+    externalRow.click();
+    const selectionMs = performance.now() - started;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const selectedExternalRow = document.querySelector('[data-thread-id="' + externalId + '"]');
 
-  pinnedSnapshot = null;
-  render = savedRender;
-  selectedSessionId = savedSelection;
-  snapshot = savedSnapshot;
-  render();
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  return inspected;
+    return {
+      selectionMs,
+      selectedSessionId,
+      directOpenButtons: directRow.querySelectorAll(".session-open").length,
+      externalOpenButtons: externalRow.querySelectorAll(".session-open").length,
+      externalBadge: externalRow.querySelector(".session-access-badge")?.textContent,
+      externalSelected: selectedExternalRow?.classList.contains("selected") ?? false,
+      centerSummary: document.querySelector("#phase").textContent,
+      connectionState: document.querySelector("#connection-state").textContent,
+      planProgress: document.querySelector("#plan-progress").textContent,
+      diffAdded: document.querySelector("#diff-added").textContent,
+      diffRemoved: document.querySelector("#diff-removed").textContent,
+      diffFiles: document.querySelector("#diff-files").textContent
+    };
+  } finally {
+    pinnedSnapshot = null;
+    render = savedRender;
+    applyState = saved.applyState;
+    selectedSessionId = saved.selectedSessionId;
+    applyState(await window.codexNotch.getState());
+    render();
+    if (!saved.expanded && expanded) {
+      await setExpanded(false);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
+    if (saved.folded && !folded) {
+      await setFolded(true);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
+  }
 })()`);
 
 socket.close();

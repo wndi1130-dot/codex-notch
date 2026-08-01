@@ -50,6 +50,85 @@ const result = await evaluate(`(async () => {
   await setExpanded(false);
   await wait(360);
 
+  // The model picker and the instruction card only answer for an agent that
+  // exposes a Codex thread, so the smoke pins its own Codex snapshot rather than
+  // depending on which agent the notch is focused on. The pin has to survive the
+  // screenshot, so it is torn down by the caller's second evaluate.
+  const now = Date.now();
+  const threadId = "019fa6ce-9c15-7193-bc3b-6392929dc9d0";
+  window.__controlsSmokeState = { selectedSessionId, expanded: initial.expanded, folded: initial.folded, render, applyState };
+  window.__controlsSmokePin = {
+    ...structuredClone(snapshot),
+    vendor: "codex",
+    present: true,
+    connected: true,
+    primarySessionId: threadId,
+    mode: "working",
+    phase: "Exec",
+    detail: "제어 표면을 점검하는 중",
+    elapsedMs: 30_000,
+    attention: null,
+    artifacts: [],
+    sessions: [{
+      threadId,
+      title: "제어 표면 점검",
+      cwdLabel: "codex-notch",
+      mode: "working",
+      phase: "Exec",
+      detail: "제어 표면을 점검하는 중",
+      model: null,
+      effort: null,
+      startedAt: now - 30_000,
+      updatedAt: now,
+      completedAt: null,
+      plan: [],
+      diff: { added: 0, removed: 0, files: 0 },
+      artifacts: [],
+      attention: null,
+      origin: "desktop",
+      parentThreadId: null,
+      access: "direct",
+      openThreadId: threadId,
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null
+    }],
+    updatedAt: now
+  };
+  const savedRender = render;
+  render = () => {
+    if (window.__controlsSmokePin) snapshot = window.__controlsSmokePin;
+    savedRender();
+  };
+  applyState = () => {};
+  snapshot = window.__controlsSmokePin;
+  selectedSessionId = threadId;
+  window.__controlsSmokeRestore = async () => {
+    const saved = window.__controlsSmokeState;
+    window.clearTimeout(window.__controlsSmokeWatchdog);
+    delete window.__controlsSmokeWatchdog;
+    if (!saved) return;
+    delete window.__controlsSmokePin;
+    delete window.__controlsSmokeState;
+    render = saved.render;
+    applyState = saved.applyState;
+    selectedSessionId = saved.selectedSessionId;
+    applyState(await window.codexNotch.getState());
+    render();
+    if (!saved.expanded && expanded) {
+      await setExpanded(false);
+      await wait(360);
+    }
+    if (saved.folded && !folded) {
+      await setFolded(true);
+      await wait(360);
+    }
+  };
+  // A smoke that dies mid-run must not leave the renderer pinned for later runs.
+  window.__controlsSmokeWatchdog = window.setTimeout(() => void window.__controlsSmokeRestore(), 60_000);
+  render();
+
   const modelDeadline = Date.now() + 20_000;
   while (modelsLoading && Date.now() < modelDeadline) await wait(100);
   const session = currentDisplaySession();
@@ -66,9 +145,23 @@ const result = await evaluate(`(async () => {
   await wait(360);
   const arrowClosed = { expanded, width: innerWidth, height: innerHeight };
 
+  // The brand mark changed meaning: with a second agent present it is the way
+  // back to the hub and must not open the drawer; with a single agent it keeps
+  // the old open-the-notch behaviour.
+  const agentCount = state.agents.length;
+  const savedFocus = state.focused;
   document.querySelector(".brand").click();
+  await wait(420);
+  const brandExpanded = expanded;
+  let brandFocused = savedFocus;
+  if (agentCount > 1) {
+    brandFocused = (await window.codexNotch.getState()).focused;
+    await window.codexNotch.focusAgent(savedFocus);
+    await wait(160);
+  }
+  document.querySelector("#limit-ring").click();
   await wait(360);
-  const brandOpened = expanded;
+  const ringOpened = expanded;
   document.querySelector("#limit-ring").click();
   await wait(360);
   const ringClosed = !expanded;
@@ -79,7 +172,7 @@ const result = await evaluate(`(async () => {
   const beforeEffort = document.querySelector("#effort-value").textContent;
   const popover = document.querySelector("#model-popover");
   const popoverRect = popover.getBoundingClientRect();
-  const logoRect = document.querySelector(".brand img").getBoundingClientRect();
+  const logoRect = document.querySelector(".brand .agent-mark").getBoundingClientRect();
   const modelToggleRect = document.querySelector("#model-toggle").getBoundingClientRect();
   const modelToggleGap = modelToggleRect.top - logoRect.bottom;
   const popoverOpened = expanded && !popover.hidden;
@@ -122,7 +215,10 @@ const result = await evaluate(`(async () => {
     collapsed,
     arrowOpened,
     arrowClosed,
-    brandOpened,
+    agentCount,
+    brandExpanded,
+    brandFocused,
+    ringOpened,
     ringClosed,
     modelsLoading,
     modelLoadError,
@@ -151,6 +247,7 @@ await evaluate(`(async () => {
   modelPopoverOpen = false;
   render();
   await new Promise((resolve) => setTimeout(resolve, 80));
+  await window.__controlsSmokeRestore();
 })()`);
 socket.close();
 
@@ -163,7 +260,10 @@ const passed =
   result.arrowOpened.height >= 470 &&
   result.arrowOpened.height <= 471 &&
   result.arrowClosed.expanded === false &&
-  result.brandOpened === true &&
+  (result.agentCount > 1
+    ? result.brandExpanded === false && result.brandFocused === null
+    : result.brandExpanded === true) &&
+  result.ringOpened === true &&
   result.ringClosed === true &&
   result.modelsLoading === false &&
   result.modelLoadError === null &&

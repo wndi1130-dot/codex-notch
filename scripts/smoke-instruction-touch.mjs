@@ -81,6 +81,94 @@ const initial = await evaluate(`(async () => {
     await setExpanded(true);
     await new Promise((resolve) => setTimeout(resolve, 420));
   }
+
+  // The instruction card only answers for an agent that exposes a Codex thread,
+  // so the smoke pins its own Codex snapshot instead of depending on whichever
+  // agent the notch happens to be focused on. Restoring lives in the last step
+  // and in the caller's finally, because leaving the pin behind would poison
+  // every later smoke against the same window.
+  window.__instructionSmokeState = { snapshot: structuredClone(snapshot), selectedSessionId, render, applyState, state };
+  const now = Date.now();
+  const threadId = "019fa6ce-9c15-7193-bc3b-6392929dc9c0";
+  window.__instructionSmokePin = {
+    ...structuredClone(snapshot),
+    vendor: "codex",
+    present: true,
+    connected: true,
+    primarySessionId: threadId,
+    mode: "working",
+    phase: "Exec",
+    detail: "지시 입력 경로를 점검하는 중",
+    elapsedMs: 45_000,
+    attention: null,
+    artifacts: [],
+    sessions: [{
+      threadId,
+      title: "지시 입력 점검",
+      cwdLabel: "codex-notch",
+      mode: "working",
+      phase: "Exec",
+      detail: "지시 입력 경로를 점검하는 중",
+      model: null,
+      effort: null,
+      startedAt: now - 45_000,
+      updatedAt: now,
+      completedAt: null,
+      plan: [],
+      diff: { added: 0, removed: 0, files: 0 },
+      artifacts: [],
+      attention: null,
+      origin: "desktop",
+      parentThreadId: null,
+      access: "direct",
+      openThreadId: threadId,
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null
+    }],
+    updatedAt: now
+  };
+  const savedRender = render;
+  render = () => {
+    if (window.__instructionSmokePin) snapshot = window.__instructionSmokePin;
+    savedRender();
+  };
+  // Live IPC keeps landing while the smoke runs, and applyState would swap the
+  // pinned snapshot back out between renders — which is exactly what the input
+  // listener and currentDisplaySession() read. Park it for the duration.
+  applyState = () => {};
+  snapshot = window.__instructionSmokePin;
+  selectedSessionId = threadId;
+
+  window.__instructionSmokeRestore = async () => {
+    const saved = window.__instructionSmokeState;
+    window.clearTimeout(window.__instructionSmokeWatchdog);
+    delete window.__instructionSmokeWatchdog;
+    if (!saved) return;
+    delete window.__instructionSmokePin;
+    delete window.__instructionSmokeState;
+    render = saved.render;
+    applyState = saved.applyState;
+    selectedSessionId = saved.selectedSessionId;
+    applyState(await window.codexNotch.getState());
+    render();
+    if (!saved.state.expanded && expanded) {
+      await setExpanded(false);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
+    if (saved.state.folded && !folded) {
+      await setFolded(true);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
+  };
+  // A smoke that dies mid-run must not leave the renderer pinned to a fake
+  // snapshot for every later run against the same window.
+  window.__instructionSmokeWatchdog = window.setTimeout(
+    () => void window.__instructionSmokeRestore(),
+    60_000,
+  );
+
   render();
   await new Promise((resolve) => setTimeout(resolve, 120));
   const input = document.querySelector("#instruction-input");
@@ -148,7 +236,7 @@ const availability = await evaluate(`(() => {
 })()`);
 
 const completedUi = await evaluate(`(() => {
-  const savedSnapshot = structuredClone(snapshot);
+  const activePin = window.__instructionSmokePin;
   const savedSelection = selectedSessionId;
   const session = currentDisplaySession();
   if (!session?.openThreadId) return { available: false };
@@ -164,8 +252,8 @@ const completedUi = await evaluate(`(() => {
     access: "direct",
     openThreadId: session.openThreadId
   };
-  snapshot = {
-    ...savedSnapshot,
+  window.__instructionSmokePin = {
+    ...activePin,
     primarySessionId: completed.threadId,
     mode: "idle",
     phase: "Ready",
@@ -189,7 +277,7 @@ const completedUi = await evaluate(`(() => {
   };
   input.value = "";
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  snapshot = savedSnapshot;
+  window.__instructionSmokePin = activePin;
   selectedSessionId = savedSelection;
   render();
   return result;
@@ -245,14 +333,7 @@ const final = await evaluate(`(async () => {
   delete window.__instructionTouchSubmitCount;
   input.value = "";
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  if (!${JSON.stringify(initial.state.expanded)} && expanded) {
-    await setExpanded(false);
-    await new Promise((resolve) => setTimeout(resolve, 360));
-  }
-  if (${JSON.stringify(initial.state.folded)} && !folded) {
-    await setFolded(true);
-    await new Promise((resolve) => setTimeout(resolve, 360));
-  }
+  await window.__instructionSmokeRestore();
   return result;
 })()`);
 
@@ -280,7 +361,8 @@ const passed =
   availability.whileBusy.inputDisabled === false &&
   availability.whileBusy.sendDisabled === true &&
   completedUi.available === true &&
-  completedUi.panelTitle === "Codex 세션" &&
+  completedUi.panelTitle === "본작업" &&
+  completedUi.selectedTitle === "완료된 Codex 작업" &&
   completedUi.inputDisabled === false &&
   completedUi.sendDisabled === false &&
   completedUi.sendLabel === "계속하기" &&

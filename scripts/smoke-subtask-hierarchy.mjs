@@ -52,7 +52,8 @@ try {
       selectedSessionId,
       expanded,
       folded,
-      render
+      render,
+      applyState
     };
     window.__subtaskSmokeState = saved;
     if (folded) {
@@ -90,7 +91,11 @@ try {
       origin: "desktop",
       parentThreadId: null,
       access: "direct",
-      openThreadId: rootId
+      openThreadId: rootId,
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null
     };
     const workingChild = {
       ...root,
@@ -128,6 +133,8 @@ try {
     };
     let pinnedSnapshot = {
       ...saved.snapshot,
+      vendor: "codex",
+      present: true,
       connected: true,
       primarySessionId: attentionChildId,
       mode: "waiting",
@@ -145,6 +152,9 @@ try {
       snapshot = pinnedSnapshot;
       savedRender();
     };
+    // Live IPC would swap the pinned snapshot back out between renders, which is
+    // what currentDisplaySession() and the row click handlers read.
+    applyState = () => {};
     selectedSessionId = null;
     snapshot = pinnedSnapshot;
     render();
@@ -238,8 +248,9 @@ try {
     const state = window.__subtaskSmokeState;
     if (!state) return;
     render = state.render;
-    snapshot = state.snapshot;
+    applyState = state.applyState;
     selectedSessionId = state.selectedSessionId;
+    applyState(await window.codexNotch.getState());
     render();
     if (!state.expanded && expanded) {
       await setExpanded(false);

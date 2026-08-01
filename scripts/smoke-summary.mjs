@@ -42,79 +42,86 @@ async function evaluate(expression) {
 }
 
 const result = await evaluate(`(async () => {
-  const savedSnapshot = structuredClone(snapshot);
-  const savedSelection = selectedSessionId;
-  const savedFolded = folded;
-  const savedRender = render;
+  const saved = { selectedSessionId, folded, render, applyState };
+  const savedRender = saved.render;
   let pinnedSnapshot = null;
   const phaseElement = document.querySelector("#phase");
   const statusElement = document.querySelector("#status-core");
   const compactElement = document.querySelector("#compact-line");
 
-  if (savedFolded) await setFolded(false);
+  try {
+    if (saved.folded) {
+      await setFolded(false);
+      await new Promise((resolve) => setTimeout(resolve, 360));
+    }
 
-  render = () => {
-    if (pinnedSnapshot) snapshot = pinnedSnapshot;
-    savedRender();
-  };
-  selectedSessionId = null;
-  snapshot = {
-    ...savedSnapshot,
-    primarySessionId: null,
-    sessions: [],
-    mode: "working",
-    phase: "Exec",
-    detail: "**Planning smoke test execution**",
-    attention: null,
-    elapsedMs: 32_000
-  };
-  pinnedSnapshot = snapshot;
-  render();
-  await new Promise((resolve) => setTimeout(resolve, 40));
+    const baseSnapshot = {
+      ...structuredClone(snapshot),
+      vendor: "codex",
+      present: true,
+      primarySessionId: null,
+      sessions: [],
+      artifacts: [],
+      mode: "working",
+      phase: "Exec",
+      attention: null
+    };
+    render = () => {
+      if (pinnedSnapshot) snapshot = pinnedSnapshot;
+      savedRender();
+    };
+    // Live IPC would swap the pinned snapshot back out between renders.
+    applyState = () => {};
+    selectedSessionId = null;
+    pinnedSnapshot = {
+      ...baseSnapshot,
+      detail: "**Planning smoke test execution**",
+      elapsedMs: 32_000
+    };
+    snapshot = pinnedSnapshot;
+    render();
+    await new Promise((resolve) => setTimeout(resolve, 40));
 
-  const normal = {
-    text: phaseElement.textContent,
-    width: window.innerWidth,
-    wrapped: document.body.classList.contains("summary-wrap"),
-    clipped: phaseElement.scrollWidth > phaseElement.clientWidth + 1
-  };
+    const normal = {
+      text: phaseElement.textContent,
+      width: window.innerWidth,
+      wrapped: document.body.classList.contains("summary-wrap"),
+      clipped: phaseElement.scrollWidth > phaseElement.clientWidth + 1
+    };
 
-  const longSource =
-    "**Reviewing session status rendering and validating responsive summary measurements " +
-    "across multiple active task states without omitting the current operation or clipping any visible words**";
-  const expectedLongText = localizeActivityText(cleanDisplayText(longSource));
-  snapshot = {
-    ...savedSnapshot,
-    primarySessionId: null,
-    sessions: [],
-    mode: "working",
-    phase: "Exec",
-    detail: longSource,
-    attention: null,
-    elapsedMs: 33_000
-  };
-  pinnedSnapshot = snapshot;
-  render();
-  await new Promise((resolve) => setTimeout(resolve, 420));
+    const longSource =
+      "**Reviewing session status rendering and validating responsive summary measurements " +
+      "across multiple active task states without omitting the current operation or clipping any visible words**";
+    const expectedLongText = localizeActivityText(cleanDisplayText(longSource));
+    pinnedSnapshot = {
+      ...baseSnapshot,
+      detail: longSource,
+      elapsedMs: 33_000
+    };
+    snapshot = pinnedSnapshot;
+    render();
+    await new Promise((resolve) => setTimeout(resolve, 420));
 
-  const long = {
-    textPreserved: phaseElement.textContent === expectedLongText,
-    width: window.innerWidth,
-    wrapped: document.body.classList.contains("summary-wrap"),
-    horizontalClip: phaseElement.scrollWidth > phaseElement.clientWidth + 1,
-    verticalClip: phaseElement.scrollHeight > statusElement.clientHeight,
-    compactDisplay: getComputedStyle(compactElement).display
-  };
+    const long = {
+      textPreserved: phaseElement.textContent === expectedLongText,
+      width: window.innerWidth,
+      wrapped: document.body.classList.contains("summary-wrap"),
+      horizontalClip: phaseElement.scrollWidth > phaseElement.clientWidth + 1,
+      verticalClip: phaseElement.scrollHeight > statusElement.clientHeight,
+      compactDisplay: getComputedStyle(compactElement).display
+    };
 
-  pinnedSnapshot = null;
-  render = savedRender;
-  selectedSessionId = savedSelection;
-  snapshot = savedSnapshot;
-  render();
-  if (savedFolded) await setFolded(true);
-  await new Promise((resolve) => setTimeout(resolve, 320));
-
-  return { normal, long };
+    return { normal, long };
+  } finally {
+    pinnedSnapshot = null;
+    render = savedRender;
+    applyState = saved.applyState;
+    selectedSessionId = saved.selectedSessionId;
+    applyState(await window.codexNotch.getState());
+    render();
+    if (saved.folded && !folded) await setFolded(true);
+    await new Promise((resolve) => setTimeout(resolve, 320));
+  }
 })()`);
 
 socket.close();

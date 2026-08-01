@@ -47,7 +47,7 @@ async function evaluate(expression) {
 let report;
 try {
   report = await evaluate(`(async () => {
-    const initial = { snapshot: structuredClone(snapshot), selectedSessionId, expanded, folded, render };
+    const initial = { snapshot: structuredClone(snapshot), selectedSessionId, expanded, folded, render, applyState };
     window.__artifactSmokeState = initial;
     if (folded) {
       await setFolded(false);
@@ -82,10 +82,16 @@ try {
       origin: "desktop",
       parentThreadId: null,
       access: "direct",
-      openThreadId: "019fa6ce-9c15-7193-bc3b-6392929dc9aa"
+      openThreadId: "019fa6ce-9c15-7193-bc3b-6392929dc9aa",
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null
     };
     let pinnedSnapshot = {
       ...initial.snapshot,
+      vendor: "codex",
+      present: true,
       connected: true,
       primarySessionId: session.threadId,
       mode: session.mode,
@@ -99,6 +105,9 @@ try {
       snapshot = pinnedSnapshot;
       savedRender();
     };
+    // Live IPC would swap the pinned snapshot back out between renders, and the
+    // artifact list is exactly what those updates carry.
+    applyState = () => {};
     snapshot = pinnedSnapshot;
     selectedSessionId = session.threadId;
     render();
@@ -196,8 +205,9 @@ try {
     const state = window.__artifactSmokeState;
     if (!state) return;
     render = state.render;
-    snapshot = state.snapshot;
+    applyState = state.applyState;
     selectedSessionId = state.selectedSessionId;
+    applyState(await window.codexNotch.getState());
     render();
     if (!state.expanded && expanded) {
       await setExpanded(false);
