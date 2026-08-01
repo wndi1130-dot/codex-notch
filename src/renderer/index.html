@@ -34,6 +34,7 @@
                 <span id="compact-plan-value">0/0단계</span>
               </span>
               <strong id="elapsed">0분 00초</strong>
+              <span id="stall-note" class="stall-note" hidden></span>
               <span id="compact-diff" class="compact-diff" hidden>
                 <span class="plus">+<b id="compact-added">0</b></span>
                 <span class="minus">−<b id="compact-removed">0</b></span>
@@ -121,6 +122,14 @@
               <span id="subagent-summary" class="subagent-summary"></span>
             </div>
             <div id="subagent-list" class="subagent-list"></div>
+          </section>
+
+          <section id="usage-card" class="usage-card" aria-label="토큰 귀속" hidden>
+            <div class="subagent-heading">
+              <span class="eyebrow">토큰 귀속</span>
+              <span id="usage-summary" class="subagent-summary"></span>
+            </div>
+            <div id="usage-list" class="usage-list"></div>
           </section>
 
           <section id="artifacts-card" class="artifacts-card" aria-label="산출물" hidden>

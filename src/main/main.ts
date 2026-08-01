@@ -65,6 +65,8 @@ const RENDERER_RETRY_LIMIT = 5;
 const PREFERENCES_FILE = "notch-preferences.json";
 const TRAY_ICON_SIZE = 16;
 const CLAUDE_QUEUE_POLL_MS = 2_000;
+const QUIET_SHORT_MS = 30 * 60_000;
+const QUIET_LONG_MS = 2 * 60 * 60_000;
 const CLAUDE_INSTRUCTION_REJECTIONS: Record<EnqueueRejection, string> = {
   invalidSession: "이 Claude 세션에는 지시를 보낼 수 없습니다.",
   empty: "지시 내용을 입력하세요.",
@@ -84,6 +86,7 @@ let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
 let claudeQueueWatch: NodeJS.Timeout | null = null;
+let quietTimer: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
 const claudeService = new ClaudeService();
 const instructionController = new InstructionController(codexService);
@@ -98,17 +101,25 @@ interface NotchPreferences {
   launchAtLogin: boolean;
   folded: boolean;
   expanded: boolean;
+  /** Epoch until which toasts stay muted, or null while notifications are on. */
+  quietUntil: number | null;
 }
 
 const DEFAULT_PREFERENCES: NotchPreferences = {
   launchAtLogin: false,
   folded: false,
   expanded: false,
+  quietUntil: null,
 };
 let preferences: NotchPreferences = { ...DEFAULT_PREFERENCES };
 
 function preferencesPath(): string {
   return path.join(app.getPath("userData"), PREFERENCES_FILE);
+}
+
+function storedQuietUntil(value: unknown, now: number): number | null {
+  // A mute that expired while the notch was closed is simply over.
+  return typeof value === "number" && Number.isFinite(value) && value > now ? value : null;
 }
 
 function loadPreferences(): NotchPreferences {
@@ -118,6 +129,7 @@ function loadPreferences(): NotchPreferences {
       launchAtLogin: stored.launchAtLogin === true,
       folded: stored.folded === true,
       expanded: stored.expanded === true,
+      quietUntil: storedQuietUntil(stored.quietUntil, Date.now()),
     };
   } catch {
     return { ...DEFAULT_PREFERENCES };
@@ -379,6 +391,46 @@ function setLaunchAtLogin(enabled: boolean): void {
   refreshTrayMenu();
 }
 
+function quietRemainingMs(now = Date.now()): number {
+  return preferences.quietUntil === null ? 0 : Math.max(0, preferences.quietUntil - now);
+}
+
+function quietRemainingLabel(remainingMs: number): string {
+  const minutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  if (minutes < 60) return `${minutes}분 남음`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}시간 ${rest}분 남음` : `${hours}시간 남음`;
+}
+
+/** Push the current mute to the notifier and arm the timer that redraws the tray. */
+function applyQuietHours(): void {
+  const remaining = quietRemainingMs();
+  if (!remaining && preferences.quietUntil !== null) {
+    preferences.quietUntil = null;
+    savePreferences();
+  }
+  notifier?.setQuietUntil(preferences.quietUntil);
+  if (quietTimer) clearTimeout(quietTimer);
+  quietTimer = null;
+  // The mute lapses on its own inside the notifier; the timer exists only so the
+  // tray label stops claiming time that has already run out.
+  if (!remaining) return;
+  quietTimer = setTimeout(() => {
+    quietTimer = null;
+    applyQuietHours();
+    refreshTrayMenu();
+  }, remaining + 250);
+  quietTimer.unref();
+}
+
+function setQuietHours(durationMs: number | null): void {
+  preferences.quietUntil = durationMs === null ? null : Date.now() + durationMs;
+  savePreferences();
+  applyQuietHours();
+  refreshTrayMenu();
+}
+
 function launchCodexCompanion(argv: readonly string[]): void {
   if (!shouldLaunchCodex(companionRuntime(argv))) return;
   void shell.openExternal("codex://").catch((error: unknown) => {
@@ -516,7 +568,8 @@ function trayIcon(): Electron.NativeImage | null {
 
 function refreshTrayMenu(): void {
   if (!tray) return;
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const quietRemaining = quietRemainingMs();
+  const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: userHidden ? "노치 보이기" : "노치 숨기기",
       click: () => setNotchHidden(!userHidden),
@@ -525,18 +578,39 @@ function refreshTrayMenu(): void {
       label: folded ? "펼치기" : "접기",
       click: () => applyViewState(!folded, expanded, true),
     },
-    {
-      label: "로그인 시 자동 시작",
-      type: "checkbox",
-      checked: preferences.launchAtLogin,
-      click: (item) => setLaunchAtLogin(item.checked),
-    },
-    { type: "separator" },
-    {
-      label: "종료",
-      click: () => app.quit(),
-    },
-  ]));
+  ];
+  if (quietRemaining) {
+    template.push({
+      label: `알림 꺼짐 · ${quietRemainingLabel(quietRemaining)}`,
+      enabled: false,
+    });
+  }
+  template.push({
+    label: "알림 30분 끄기",
+    click: () => setQuietHours(QUIET_SHORT_MS),
+  });
+  template.push({
+    label: "알림 2시간 끄기",
+    click: () => setQuietHours(QUIET_LONG_MS),
+  });
+  if (quietRemaining) {
+    template.push({
+      label: "알림 켜기",
+      click: () => setQuietHours(null),
+    });
+  }
+  template.push({
+    label: "로그인 시 자동 시작",
+    type: "checkbox",
+    checked: preferences.launchAtLogin,
+    click: (item) => setLaunchAtLogin(item.checked),
+  });
+  template.push({ type: "separator" });
+  template.push({
+    label: "종료",
+    click: () => app.quit(),
+  });
+  tray.setContextMenu(Menu.buildFromTemplate(template));
 }
 
 function createTray(): void {
@@ -679,6 +753,8 @@ if (!singleInstance) {
     mainWindow = createWindow();
     createTray();
     notifier = new NotchNotifier((threadId) => void openThread(threadId));
+    applyQuietHours();
+    refreshTrayMenu();
 
     codexService.on("snapshot", (snapshot: NotchSnapshot) => {
       agentSnapshots.set(snapshot.vendor, snapshot);
@@ -688,9 +764,12 @@ if (!singleInstance) {
     instructionController.on("status", (status: InstructionStatus) => {
       sendInstructionStatus(status);
     });
+    // Claude is the agent that runs long with subagents attached, so leaving it
+    // out of the notification path was the bigger gap of the two.
     claudeService.on("snapshot", (snapshot: NotchSnapshot) => {
       agentSnapshots.set(snapshot.vendor, snapshot);
       publishNotchState();
+      notifier?.handle(snapshot);
     });
     agentSnapshots.set("codex", codexService.snapshot());
     agentSnapshots.set("claude", claudeService.snapshot());
@@ -771,6 +850,8 @@ if (!singleInstance) {
     quitting = true;
     stopWindowGuard();
     stopClaudeQueueWatch();
+    if (quietTimer) clearTimeout(quietTimer);
+    quietTimer = null;
     notifier?.dispose();
     notifier = null;
     codexService.stop();

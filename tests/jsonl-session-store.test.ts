@@ -457,6 +457,47 @@ test("holds completion briefly and then returns to idle", () => {
   assert.equal(parse(records, baseTime + 14_000).session.mode, "idle");
 });
 
+test("keeps the rollout token total and flags a tool call that went quiet", () => {
+  const records = [
+    line("session_meta", { type: "session_meta", id: threadId, cwd: "C:/work/project" }),
+    line("event_msg", { type: "task_started", started_at: baseTime / 1_000 }, 1_000),
+    line(
+      "event_msg",
+      {
+        type: "token_count",
+        info: {
+          total_token_usage: { input_tokens: 54_730, output_tokens: 574, total_tokens: 55_304 },
+          last_token_usage: { total_tokens: 27_687 },
+          model_context_window: 353_400,
+        },
+      },
+      2_000,
+    ),
+    line("response_item", { type: "function_call", name: "shell", call_id: "call-1", input: "{}" }, 3_000),
+  ];
+
+  // The running total is restated per turn, so the newest record replaces it.
+  const busy = parse(records, baseTime + 4 * 60_000);
+  assert.equal(busy.session.tokensUsed, 55_304);
+  assert.equal(busy.session.stalledSince, null);
+
+  const quiet = parse(records, baseTime + 9 * 60_000);
+  assert.equal(quiet.session.stalledSince, baseTime + 3_000);
+
+  const finished = parse(
+    [
+      ...records,
+      line(
+        "event_msg",
+        { type: "task_complete", completed_at: (baseTime + 4_000) / 1_000 },
+        4_000,
+      ),
+    ],
+    baseTime + 9 * 60_000,
+  );
+  assert.equal(finished.session.stalledSince, null);
+});
+
 test("marks an interrupted turn as stopped", () => {
   const parsed = parse([
     line("event_msg", { type: "task_started", started_at: baseTime / 1_000 }, 0),

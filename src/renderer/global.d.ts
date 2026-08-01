@@ -11,6 +11,7 @@ import type {
   TimelineStep as SharedTimelineStep,
   RateLimitView as SharedRateLimitView,
   SessionProgress as SharedSessionProgress,
+  UsageSlice as SharedUsageSlice,
 } from "../shared/contracts";
 
 declare global {
@@ -25,6 +26,7 @@ declare global {
   type TimelineStep = SharedTimelineStep;
   type RateLimitView = SharedRateLimitView;
   type SessionProgress = SharedSessionProgress;
+  type UsageSlice = SharedUsageSlice;
 
   interface Window {
     codexNotch: CodexNotchApi;

@@ -12,6 +12,7 @@ import type {
   TimelineStep,
 } from "../../shared/contracts";
 import { EMPTY_DIFF } from "../../shared/contracts";
+import { detectStall } from "../agent-insight";
 import { classifyAttentionRequest } from "./attention";
 import { SessionTitleStore, type SessionTitleLookup } from "./session-title-store";
 
@@ -354,6 +355,8 @@ interface ParseState {
   pendingCalls: Map<string, AttentionRequest | null>;
   latestReasoningDetail: string | null;
   sessionCwd: string | null;
+  /** The newest record seen, and whether it was a tool call nothing answered yet. */
+  lastRecord: { at: number; awaitingTool: boolean } | null;
 }
 
 function createParseState(filePath: string, modifiedAt: number): ParseState {
@@ -381,11 +384,13 @@ function createParseState(filePath: string, modifiedAt: number): ParseState {
       access: "localOnly",
       openThreadId: null,
       // Codex spawns subtasks as their own rollouts, so a session never carries a
-      // subagent roster, and a rollout never states its context or token usage.
+      // subagent roster, and a rollout never states its context occupancy. The
+      // token total does arrive, alongside the rate limits.
       subagents: [],
       timeline: [],
       contextUsed: null,
       tokensUsed: null,
+      stalledSince: null,
     },
     rateLimits: [],
     legacyDiff: { ...EMPTY_DIFF },
@@ -395,6 +400,7 @@ function createParseState(filePath: string, modifiedAt: number): ParseState {
     pendingCalls: new Map<string, AttentionRequest | null>(),
     latestReasoningDetail: null,
     sessionCwd: null,
+    lastRecord: null,
   };
 }
 
@@ -444,6 +450,13 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
     const type = asString(payload.type);
     const timestamp = recordTime(envelope, state.modifiedAt);
     session.updatedAt = Math.max(session.updatedAt, timestamp);
+    // Any record breaks the silence; only a tool call leaves it open.
+    state.lastRecord = {
+      at: timestamp,
+      awaitingTool:
+        envelope.type === "response_item" &&
+        (type === "custom_tool_call" || type === "function_call"),
+    };
 
     if (envelope.type === "session_meta") {
       session.threadId = asString(payload.id) ?? asString(payload.session_id) ?? session.threadId;
@@ -505,6 +518,12 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
       } else if (type === "token_count") {
         const parsed = parseRateLimits(payload);
         if (parsed.length) state.rateLimits = parsed;
+        // `total_token_usage` is the rollout's own running total for the whole
+        // session, so the newest record replaces the previous one. Summing the
+        // records would count every turn again.
+        const totalUsage = asObject(asObject(payload.info)?.total_token_usage);
+        const totalTokens = asNumber(totalUsage?.total_tokens);
+        if (totalTokens !== null) session.tokensUsed = totalTokens;
       } else if (
         type === "patch_apply_end" &&
         payload.success === true &&
@@ -619,6 +638,16 @@ function finalizeParseState(state: ParseState, now: number): ParsedSession {
     session.phase = "Ready";
     session.detail = "Task complete";
   }
+
+  const settled =
+    session.completedAt !== null ||
+    session.mode === "complete" ||
+    session.mode === "error" ||
+    session.mode === "idle";
+  session.stalledSince = detectStall(
+    state.lastRecord ? { ...state.lastRecord, settled } : null,
+    now,
+  );
 
   return { session, rateLimits: state.rateLimits };
 }

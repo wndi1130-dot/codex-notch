@@ -2,8 +2,20 @@ import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import { ClaudeUsageReader, selectClaudeRates } from "./claude-usage";
 import path from "node:path";
-import type { ArtifactView, NotchSnapshot, SessionProgress } from "../../shared/contracts";
+import type {
+  ArtifactView,
+  NotchSnapshot,
+  RateLimitView,
+  SessionProgress,
+} from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
+import {
+  appendRateObservation,
+  attributeUsage,
+  projectExhaustion,
+  type RateObservation,
+  type UsageEntry,
+} from "../agent-insight";
 import { ClaudeSessionStore } from "./claude-session-store";
 
 const ACTIVE_MODES = new Set<SessionProgress["mode"]>(["thinking", "working", "waiting"]);
@@ -16,6 +28,11 @@ const SNAPSHOT_ARTIFACT_LIMIT = 20;
 const REBUILD_INTERVAL_MS = 1_000;
 // Each probe spawns a CLI process, so it runs on a slow cadence of its own.
 const USAGE_POLL_INTERVAL_MS = 5 * 60_000;
+const MAX_RATE_HISTORY_IDS = 12;
+const USAGE_WINDOW_MS = 24 * 60 * 60_000;
+const USAGE_SLICE_LIMIT = 6;
+/** The thread's own spend, as opposed to what it handed to a subagent. */
+const MAIN_THREAD_LABEL = "본작업";
 
 function sessionPriority(session: SessionProgress): number {
   const attention = session.attention ? 1_000_000 : 0;
@@ -56,6 +73,29 @@ export function collectArtifacts(sessions: SessionProgress[]): ArtifactView[] {
     .slice(0, SNAPSHOT_ARTIFACT_LIMIT);
 }
 
+/**
+ * Splits the recent spend into the thread's own tokens and one entry per finished
+ * subagent type. A running subagent has not reported a total yet, so counting it
+ * would mean inventing one; the thread's own figure already excludes subagent
+ * turns, which are written as sidechain records the parser skips.
+ */
+export function claudeUsageEntries(sessions: SessionProgress[], now: number): UsageEntry[] {
+  const entries: UsageEntry[] = [];
+  for (const session of sessions) {
+    if (now - session.updatedAt > USAGE_WINDOW_MS) continue;
+    if (session.tokensUsed !== null && session.tokensUsed > 0) {
+      entries.push({ label: MAIN_THREAD_LABEL, tokens: session.tokensUsed });
+    }
+    for (const agent of session.subagents) {
+      if (agent.state !== "completed") continue;
+      if (agent.totalTokens === null || agent.totalTokens <= 0) continue;
+      if (agent.startedAt !== null && now - agent.startedAt > USAGE_WINDOW_MS) continue;
+      entries.push({ label: agent.agentType, tokens: agent.totalTokens });
+    }
+  }
+  return entries;
+}
+
 function snapshotSignature(snapshot: NotchSnapshot): string {
   return JSON.stringify({ ...snapshot, elapsedMs: 0, updatedAt: 0 });
 }
@@ -69,6 +109,7 @@ export class ClaudeService extends EventEmitter {
   readonly #usage: ClaudeUsageReader;
   #rateLimits: RateLimitView[] = [];
   #usageTimer: NodeJS.Timeout | null = null;
+  readonly #rateHistory = new Map<string, RateObservation[]>();
 
   constructor(store = new ClaudeSessionStore(), usage = new ClaudeUsageReader()) {
     super();
@@ -83,7 +124,36 @@ export class ClaudeService extends EventEmitter {
     void this.#usage.read().then((rates) => {
       if (!rates.length) return;
       this.#rateLimits = rates;
+      this.#recordRateHistory(rates, Date.now());
       this.#rebuild();
+    });
+  }
+
+  /**
+   * The probe already runs on the insight module's sampling cadence, so every
+   * successful read lands as one reading and the ring spans hours rather than
+   * minutes. Both the ring and the number of tracked buckets are capped.
+   */
+  #recordRateHistory(rateLimits: RateLimitView[], observedAt: number): void {
+    for (const rate of rateLimits) {
+      const history = this.#rateHistory.get(rate.id);
+      const next = appendRateObservation(history ?? [], {
+        observedAt,
+        remainingPercent: rate.remainingPercent,
+      });
+      if (history && next === history) continue;
+      if (!history && this.#rateHistory.size >= MAX_RATE_HISTORY_IDS) {
+        const oldest = this.#rateHistory.keys().next();
+        if (!oldest.done) this.#rateHistory.delete(oldest.value);
+      }
+      this.#rateHistory.set(rate.id, next);
+    }
+  }
+
+  #withExhaustion(rates: RateLimitView[], now: number): RateLimitView[] {
+    return rates.map((rate) => {
+      const exhaustsAt = projectExhaustion(this.#rateHistory.get(rate.id) ?? [], now, rate.resetsAt);
+      return exhaustsAt === null ? rate : { ...rate, exhaustsAt };
     });
   }
 
@@ -125,6 +195,9 @@ export class ClaudeService extends EventEmitter {
     const sessions = visibleClaudeSessions(parsed, now);
     const primary = sessions[0] ?? null;
     const artifacts = collectArtifacts(sessions);
+    // Attribution spans every live session, not just the visible ones: a quota is
+    // spent by all of them together.
+    const usage = attributeUsage(claudeUsageEntries(parsed, now), USAGE_SLICE_LIMIT);
 
     const next: NotchSnapshot = primary
       ? {
@@ -139,7 +212,11 @@ export class ClaudeService extends EventEmitter {
           attention: primary.attention,
           sessions,
           artifacts,
-          rateLimits: selectClaudeRates(this.#rateLimits, primary.model),
+          rateLimits: this.#withExhaustion(
+            selectClaudeRates(this.#rateLimits, primary.model),
+            now,
+          ),
+          usage,
           updatedAt: now,
         }
       : {
@@ -147,7 +224,8 @@ export class ClaudeService extends EventEmitter {
           present: this.#present,
           connected: parsed.length > 0,
           artifacts,
-          rateLimits: this.#rateLimits,
+          rateLimits: this.#withExhaustion(this.#rateLimits, now),
+          usage,
           updatedAt: now,
         };
 

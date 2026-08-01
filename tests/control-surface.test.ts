@@ -170,6 +170,25 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   assert.match(preload, /"notch:view-state"/);
 });
 
+test("lets the user mute notifications for a while from the tray", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const main = await readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8");
+
+  assert.match(main, /label: "알림 30분 끄기"/);
+  assert.match(main, /label: "알림 2시간 끄기"/);
+  assert.match(main, /label: "알림 켜기"/);
+  // The menu has to say how much of the mute is left, or the only way to find
+  // out is to wait for a notification that never comes.
+  assert.match(main, /알림 꺼짐 · \$\{quietRemainingLabel\(quietRemaining\)\}/);
+  assert.match(main, /QUIET_SHORT_MS = 30 \* 60_000/);
+  assert.match(main, /QUIET_LONG_MS = 2 \* 60 \* 60_000/);
+  assert.match(main, /quietUntil: storedQuietUntil\(stored\.quietUntil, Date\.now\(\)\)/);
+  assert.match(main, /notifier\?\.setQuietUntil\(preferences\.quietUntil\)/);
+  // Both agents reach the notifier; Claude used to be missing from it entirely.
+  assert.match(main, /codexService\.on\("snapshot",[\s\S]{0,220}?notifier\?\.handle\(snapshot\)/);
+  assert.match(main, /claudeService\.on\("snapshot",[\s\S]{0,220}?notifier\?\.handle\(snapshot\)/);
+});
+
 test("keeps real session names in main rows and fits the stats card", async () => {
   const rendererRoot = path.resolve(__dirname, "..", "src", "renderer");
   const [renderer, styles] = await Promise.all([

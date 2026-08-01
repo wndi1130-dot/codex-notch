@@ -31,6 +31,14 @@
   --center-signal-rgb: var(--mode-signal-rgb);
   --status-color: #8e8e93;
   --status-rgb: 142, 142, 147;
+  /* The main process fixes the expanded window at 790x470. The bar takes 80 and
+     the body keeps 7px of bottom padding, so 383 is everything the drawer could
+     ever have — it may ask for less, never more. */
+  --drawer-max-height: 382px;
+  /* Advisory readouts — how long a session has been silent, when a limit is
+     forecast to run out. Same amber family as waiting, no glow, so neither is
+     ever mistaken for an answer request. */
+  --advisory-color: rgba(255, 209, 92, 0.66);
 }
 
 * {
@@ -674,16 +682,23 @@ body.summary-wrap .compact-line {
 }
 
 
+/* The height is the content's, not a constant. `max-height` is what animates so
+   the open still tweens from nothing, and the two panels carry the same ceiling
+   so a grid row can never grow past what the window can show. */
 .drawer {
   contain: layout paint;
   display: grid;
   grid-template-columns: 0 minmax(0, 1fr);
-  height: 0;
+  /* The single row may never outgrow the drawer: it takes the content's height
+     while there is room and is re-resolved against the cap once there is not,
+     so a panel scrolls inside itself instead of running off the bottom. */
+  grid-template-rows: minmax(0, 1fr);
+  max-height: 0;
   overflow: hidden;
   border-top: 1px solid transparent;
   opacity: 0;
   transition:
-    height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    max-height 280ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms ease,
     grid-template-columns 280ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 200ms ease;
@@ -696,7 +711,8 @@ body.expanded {
 
 body.expanded .drawer {
   grid-template-columns: 260px minmax(0, 1fr);
-  height: 382px;
+  min-height: 232px;
+  max-height: var(--drawer-max-height);
   border-top-color: var(--line);
   opacity: 1;
 }
@@ -704,10 +720,14 @@ body.expanded .drawer {
 .sessions-panel,
 .activity-panel {
   min-width: 0;
+  min-height: 0;
+  max-height: var(--drawer-max-height);
   padding: 18px;
 }
 
 .sessions-panel {
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border-right: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.018);
@@ -716,6 +736,7 @@ body.expanded .drawer {
 .panel-heading,
 .card-title-row {
   display: flex;
+  flex: none;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -746,10 +767,14 @@ h2 {
   font-size: 9px;
 }
 
+/* Takes the height its rows need and scrolls past the ceiling, so a short list
+   lets the whole drawer shrink instead of reserving 284px of emptiness. */
 .sessions-list {
   contain: layout paint;
   display: flex;
-  height: 284px;
+  min-height: 0;
+  max-height: 284px;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: 7px;
   margin-top: 16px;
@@ -968,15 +993,31 @@ body.subtask-only .activity-panel {
 
 .activity-panel {
   display: flex;
-  min-height: 0;
   flex-direction: column;
   gap: 10px;
+  /* Last resort. Every card below caps and scrolls its own list first, but a
+     combination nobody sized for has to scroll rather than lose its footer. */
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
   padding-right: 20px;
   padding-left: 20px;
 }
 
+/* Cards whose height is exactly their content keep it. Only the two roster-style
+   panels give way when the drawer is tight — they are the ones that already
+   scroll inside. */
+.reasoning-card,
+.activity-grid,
+.artifacts-card,
+.instruction-card,
+.activity-panel > footer {
+  flex: none;
+}
+
 .activity-card,
-.subagent-card {
+.subagent-card,
+.usage-card {
   contain: layout paint;
   padding: 13px 15px 14px;
   border: 1px solid var(--line);
@@ -1048,6 +1089,7 @@ body.subtask-only .activity-panel {
   white-space: nowrap;
 }
 
+.stats-card .rate-exhaust,
 .stats-card .rate-track {
   grid-column: 1 / -1;
 }
@@ -1206,59 +1248,74 @@ body.subtask-only .activity-panel {
   cursor: default;
 }
 
-body.has-artifacts .activity-panel {
+/* Any extra card in the right column tightens the rhythm for all of them. It
+   used to key off the artifacts card alone, so the roster arrived at full
+   spacing and pushed the footer out of the drawer. */
+body.dense-drawer .activity-panel {
   gap: 7px;
   padding-top: 14px;
   padding-bottom: 14px;
 }
 
+body.dense-drawer .subagent-card,
+body.dense-drawer .usage-card {
+  padding: 9px 11px 10px;
+}
+
+body.dense-drawer .subagent-list,
+body.dense-drawer .usage-list {
+  gap: 5px;
+  margin-top: 6px;
+}
+
 /* No `overflow: hidden` here — the clamped paragraph already hides its own
    overflow, and clipping at the card cut the descenders off the single line. */
-body.has-artifacts .reasoning-card {
+body.dense-drawer .reasoning-card {
   box-sizing: border-box;
   padding: 11px 15px 13px;
 }
 
-body.has-artifacts .reasoning-card p {
+body.dense-drawer .reasoning-card p {
   margin-top: 7px;
   -webkit-line-clamp: 1;
 }
 
-body.has-artifacts .activity-grid {
-  height: 120px;
+/* A floor, not a height. Pinned at 120px the grid clipped its own cards as soon
+   as a limit row grew a second line. */
+body.dense-drawer .activity-grid {
   min-height: 120px;
 }
 
-body.has-artifacts .activity-grid .activity-card {
+body.dense-drawer .activity-grid .activity-card {
   min-height: 0;
   overflow: hidden;
   padding: 10px;
 }
 
-body.has-artifacts .plan-list {
+body.dense-drawer .plan-list {
   gap: 5px;
   max-height: 61px;
   margin-top: 8px;
 }
 
-body.has-artifacts .rate-list {
+body.dense-drawer .rate-list {
   gap: 3px;
   margin-top: 5px;
 }
 
-body.has-artifacts .live-model-row {
+body.dense-drawer .live-model-row {
   margin-top: 6px;
 }
 
-body.has-artifacts .diff-row {
+body.dense-drawer .diff-row {
   margin-top: 7px;
 }
 
-body.has-artifacts .instruction-card {
+body.dense-drawer .instruction-card {
   padding: 8px 10px;
 }
 
-body.has-artifacts .instruction-row {
+body.dense-drawer .instruction-row {
   margin-top: 6px;
 }
 
@@ -1378,19 +1435,36 @@ body.has-artifacts .instruction-row {
   font-size: 9px;
 }
 
+/* Two limits, each of which may carry a forecast line, is the widest this ever
+   gets; past that the list scrolls instead of pushing the card open. */
 .rate-list {
   display: flex;
+  min-height: 0;
+  max-height: 96px;
   flex-direction: column;
   gap: 7px;
   margin-top: 9px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .rate-item {
   display: grid;
+  flex: none;
   grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   color: var(--muted);
   font-size: 8.5px;
+}
+
+/* Its own line rather than a longer value: appended inline the forecast was the
+   first thing the ellipsis ate, and it is the actionable half of the row. */
+.rate-exhaust {
+  overflow: hidden;
+  color: var(--advisory-color);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rate-item > span:first-child {
@@ -2132,16 +2206,23 @@ body[data-multi="true"] .brand {
 /* Codex leaves subtasks as sessions in the left column; Claude reports them on
    the Agent tool result, so they get a panel of their own. */
 
-/* Takes whatever height is left and scrolls inside it. Before this the roster
-   simply ran past the bottom of the drawer and rows were cut in half. */
-.subagent-card {
+/* Takes the height its rows need, gives way first when the drawer is tight, and
+   scrolls inside. Before this the roster simply ran past the bottom of the
+   drawer and rows were cut in half. */
+.subagent-card,
+.usage-card {
   display: flex;
-  min-height: 0;
-  flex: 1 1 130px;
+  /* The floor keeps the heading and a first row alive when the panel is tight;
+     without it flex-shrink took the card to nothing and the roster vanished
+     rather than scrolling. */
+  min-height: 60px;
+  max-height: 176px;
+  flex: 0 1 auto;
   flex-direction: column;
 }
 
-body[data-subagents="true"] .artifacts-card {
+body[data-subagents="true"] .artifacts-card,
+body[data-usage="true"] .artifacts-card {
   display: none;
 }
 
@@ -2159,7 +2240,8 @@ body[data-subagents="true"] .artifacts-card {
   font-variant-numeric: tabular-nums;
 }
 
-.subagent-list {
+.subagent-list,
+.usage-list {
   display: flex;
   min-height: 0;
   flex: 1 1 auto;
@@ -2170,11 +2252,18 @@ body[data-subagents="true"] .artifacts-card {
   scrollbar-width: thin;
 }
 
-.subagent-row {
+.subagent-row,
+.usage-row {
   display: grid;
+  flex: none;
   grid-template-columns: 7px minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
+}
+
+/* Same bar, same numerals, no state dot — a usage slice has no lifecycle. */
+.usage-row {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .subagent-dot {
@@ -2192,7 +2281,8 @@ body[data-subagents="true"] .artifacts-card {
   background: #c4564a;
 }
 
-.subagent-bar {
+.subagent-bar,
+.usage-bar {
   position: relative;
   display: flex;
   overflow: hidden;
@@ -2204,14 +2294,16 @@ body[data-subagents="true"] .artifacts-card {
   gap: 8px;
 }
 
-.subagent-fill {
+.subagent-fill,
+.usage-fill {
   position: absolute;
   inset: 0 auto 0 0;
   background: rgba(var(--status-rgb), 0.24);
   transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.subagent-name {
+.subagent-name,
+.usage-name {
   position: relative;
   z-index: 1;
   overflow: hidden;
@@ -2234,7 +2326,8 @@ body[data-subagents="true"] .artifacts-card {
   white-space: nowrap;
 }
 
-.subagent-tokens {
+.subagent-tokens,
+.usage-tokens {
   color: var(--muted);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
@@ -2244,6 +2337,43 @@ body[data-subagents="true"] .artifacts-card {
 .subagent-list.empty-state {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* ── silence (both vendors) ───────────────────────────────────────────────── */
+/* The local transcript has no approval signal, so this only ever says how long
+   nothing was written. Amber like waiting, but flat — an answer request keeps
+   the glow and the pulsing chip to itself. The limit forecast borrows the same
+   tone: both are advisory readings, neither is a request for the user. */
+
+body[data-vendor="claude"] {
+  --advisory-color: rgba(224, 163, 62, 0.66);
+}
+
+.stall-note {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 1px solid rgba(var(--status-rgb), 0.22);
+  border-radius: 999px;
+  color: var(--advisory-color);
+  font-size: 9px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.session-row.stalled {
+  box-shadow: inset 2px 0 0 var(--advisory-color);
+}
+
+.session-stall {
+  color: var(--advisory-color);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The clock is the headline's own signal, so the state reads even before the
+   chip beside it is parsed. */
+body[data-stalled="true"][data-attention="none"] .compact-line > strong {
+  color: var(--advisory-color);
 }
 
 /* An exhausted quota is the one reading that has to be impossible to miss, and

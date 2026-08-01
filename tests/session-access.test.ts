@@ -34,6 +34,7 @@ function session(
     timeline: [],
     contextUsed: null,
     tokensUsed: null,
+    stalledSince: null,
     ...overrides,
   };
 }

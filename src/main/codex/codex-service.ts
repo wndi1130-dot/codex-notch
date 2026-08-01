@@ -1,8 +1,20 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { ArtifactView, NotchSnapshot, RateLimitView, SessionProgress } from "../../shared/contracts";
+import type {
+  ArtifactView,
+  NotchSnapshot,
+  RateLimitView,
+  SessionProgress,
+} from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
+import {
+  appendRateObservation,
+  attributeUsage,
+  projectExhaustion,
+  type RateObservation,
+  type UsageEntry,
+} from "../agent-insight";
 import { ATTENTION_PRIORITY } from "./attention";
 import {
   ArtifactCache,
@@ -27,6 +39,11 @@ const SNAPSHOT_ARTIFACT_LIMIT = 20;
 const ARTIFACT_SAVE_INTERVAL_MS = 30_000;
 const RATE_WITHOUT_RESET_MAX_AGE_MS = 10 * 60_000;
 const WEEK_MINUTES = 7 * 24 * 60;
+// One ring per bucket id, each capped by the insight module. The map itself is
+// capped too: a renamed or per-model bucket must not leak a new key forever.
+const MAX_RATE_HISTORY_IDS = 12;
+const USAGE_WINDOW_MS = 24 * 60 * 60_000;
+const USAGE_SLICE_LIMIT = 6;
 const DELIVERABLE_EXTENSIONS = new Set([
   ".7z", ".appx", ".csv", ".doc", ".docx", ".exe", ".gif", ".gz", ".htm", ".html",
   ".hwp", ".hwpx", ".jpeg", ".jpg", ".json", ".md", ".mov", ".mp3", ".mp4", ".msi",
@@ -235,6 +252,26 @@ export function resolveStableRateLimits(
   return resolved;
 }
 
+/**
+ * Codex never reports a subagent roster — every subtask is its own rollout — so
+ * attribution is per session, and the label carries the provenance the roster
+ * would otherwise have. The number itself is the rollout's own running total;
+ * nothing is estimated here.
+ */
+export function codexUsageEntries(sessions: SessionProgress[], now: number): UsageEntry[] {
+  const entries: UsageEntry[] = [];
+  for (const session of sessions) {
+    const tokens = session.tokensUsed;
+    if (tokens === null || tokens <= 0) continue;
+    if (now - session.updatedAt > USAGE_WINDOW_MS) continue;
+    entries.push({
+      label: session.origin === "subagent" ? `${session.title} · subtask` : session.title,
+      tokens,
+    });
+  }
+  return entries;
+}
+
 function latestRateLimits(
   snapshots: ReturnType<JsonlSessionStore["snapshots"]>,
   model: string | null,
@@ -269,6 +306,7 @@ export class CodexService extends EventEmitter {
   #liveRateLimitsAt = 0;
   #cachedRateLimits: RateLimitView[] = [];
   #cachedRateLimitsAt = 0;
+  readonly #rateHistory = new Map<string, RateObservation[]>();
   #artifacts: ArtifactView[] = [];
   #artifactSaveTimer: NodeJS.Timeout | null = null;
   #artifactSaveDirty = false;
@@ -354,6 +392,32 @@ export class CodexService extends EventEmitter {
     });
   }
 
+  /**
+   * Only freshly observed limits are recorded. The disk cache replays a weekly
+   * bucket with the timestamp of *this* run, so folding it in would flatten the
+   * slope with a reading that was never taken now.
+   */
+  #recordRateHistory(rateLimits: RateLimitView[], observedAt: number): void {
+    for (const rate of rateLimits) {
+      const history = this.#rateHistory.get(rate.id);
+      const next = appendRateObservation(history ?? [], {
+        observedAt,
+        remainingPercent: rate.remainingPercent,
+      });
+      if (history && next === history) continue;
+      if (!history && this.#rateHistory.size >= MAX_RATE_HISTORY_IDS) {
+        const oldest = this.#rateHistory.keys().next();
+        if (!oldest.done) this.#rateHistory.delete(oldest.value);
+      }
+      this.#rateHistory.set(rate.id, next);
+    }
+  }
+
+  #withExhaustion(rate: RateLimitView, now: number): RateLimitView {
+    const exhaustsAt = projectExhaustion(this.#rateHistory.get(rate.id) ?? [], now, rate.resetsAt);
+    return exhaustsAt === null ? rate : { ...rate, exhaustsAt };
+  }
+
   // Ledger writes are coalesced into one disk hit per interval; a pending write
   // is flushed by stop() so a quit never loses the newest artifacts.
   #scheduleArtifactSave(): void {
@@ -399,11 +463,13 @@ export class CodexService extends EventEmitter {
       { rateLimits: parsedRateLimits, observedAt: now },
     ], rateModel, now);
     this.#rememberWeeklyRates(freshRateLimits, now);
+    this.#recordRateHistory(freshRateLimits, now);
     const rateLimits = resolveStableRateLimits([
       { rateLimits: this.#liveRateLimits, observedAt: this.#liveRateLimitsAt },
       { rateLimits: parsedRateLimits, observedAt: now },
       { rateLimits: this.#cachedRateLimits, observedAt: this.#cachedRateLimitsAt },
-    ], rateModel, now);
+    ], rateModel, now).map((rate) => this.#withExhaustion(rate, now));
+    const usage = attributeUsage(codexUsageEntries(resolvedSessions, now), USAGE_SLICE_LIMIT);
     // The ledger is already ordered by updatedAt, and the notch only draws a
     // list, so the snapshot carries the newest entries instead of the history.
     const artifacts = this.#artifacts.slice(0, SNAPSHOT_ARTIFACT_LIMIT);
@@ -421,6 +487,7 @@ export class CodexService extends EventEmitter {
           sessions,
           artifacts,
           rateLimits,
+          usage,
           updatedAt: now,
         }
       : {
@@ -429,6 +496,7 @@ export class CodexService extends EventEmitter {
           connected: parsed.length > 0,
           artifacts,
           rateLimits,
+          usage,
           updatedAt: now,
         };
 

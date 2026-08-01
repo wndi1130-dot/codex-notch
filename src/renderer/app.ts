@@ -11,6 +11,7 @@ const EMPTY_SNAPSHOT: NotchSnapshot = {
   sessions: [],
   artifacts: [],
   rateLimits: [],
+  usage: [],
   updatedAt: 0,
 };
 
@@ -30,6 +31,7 @@ const elements = {
   effortNext: document.querySelector<HTMLButtonElement>("#effort-next")!,
   attentionChip: document.querySelector<HTMLElement>("#attention-chip")!,
   phase: document.querySelector<HTMLElement>("#phase")!,
+  stallNote: document.querySelector<HTMLElement>("#stall-note")!,
   compactPlan: document.querySelector<HTMLElement>("#compact-plan")!,
   compactPlanValue: document.querySelector<HTMLElement>("#compact-plan-value")!,
   compactDiff: document.querySelector<HTMLElement>("#compact-diff")!,
@@ -48,6 +50,9 @@ const elements = {
   subagentCard: document.querySelector<HTMLElement>("#subagent-card")!,
   subagentSummary: document.querySelector<HTMLElement>("#subagent-summary")!,
   subagentList: document.querySelector<HTMLElement>("#subagent-list")!,
+  usageCard: document.querySelector<HTMLElement>("#usage-card")!,
+  usageSummary: document.querySelector<HTMLElement>("#usage-summary")!,
+  usageList: document.querySelector<HTMLElement>("#usage-list")!,
   sessionsList: document.querySelector<HTMLElement>("#sessions-list")!,
   reasoningDetail: document.querySelector<HTMLElement>("#reasoning-detail")!,
   currentWorkLabel: document.querySelector<HTMLElement>("#current-work-label")!,
@@ -82,6 +87,11 @@ const SESSION_COLORS: Record<SessionProgress["mode"], string> = {
   error: "#ff5d73",
 };
 
+/**
+ * The only English the renderer rewrites. Every key is a fixed identifier — a
+ * session state or a tool name the store humanized — never prose, so the Korean
+ * on the right can be trusted. Anything absent here keeps the agent's own words.
+ */
 const PHASE_LABELS: Record<string, string> = {
   ready: "준비됨",
   thinking: "생각 중",
@@ -91,12 +101,15 @@ const PHASE_LABELS: Record<string, string> = {
   stopped: "중단됨",
   exec: "명령 실행",
   "exec command": "명령 실행",
+  shell: "명령 실행",
+  "local shell": "명령 실행",
   "apply patch": "파일 수정",
   "update plan": "계획 갱신",
   "view image": "이미지 확인",
   "write stdin": "명령 입력",
   "request user input": "사용자 응답 대기",
   "web run": "웹 작업",
+  "web search": "웹 검색",
   wait: "대기 중",
 };
 
@@ -109,75 +122,6 @@ const SYSTEM_TEXT_LABELS: Record<string, string> = {
   "Codex resumed the task": "Codex가 작업을 재개함",
   interrupted: "중단됨",
 };
-
-const ACTIVITY_TEXT_LABELS: Record<string, string> = {
-  "Refining folded and expanded state logic": "접기·펼치기 상태 로직을 다듬는 중",
-  "Recapturing final visual output": "최종 화면을 다시 캡처하는 중",
-  "Re-reading missing files": "누락된 파일을 다시 읽는 중",
-  "Planning smoke test execution": "스모크 테스트 실행을 계획하는 중",
-  "Auditing delegated Codex output": "위임된 Codex 결과를 점검하는 중",
-  "Verifying sequential summary and session access": "순차 요약과 세션 접근을 검증하는 중",
-  "Reviewing session status rendering and validating responsive summary measurements across multiple active task states without omitting the current operation or clipping any visible words":
-    "여러 활성 작업 상태에서 현재 작업과 문구가 누락되거나 잘리지 않는지 반응형 요약 표시를 검토하는 중",
-  Inspect: "확인",
-  Build: "구현",
-  Test: "테스트",
-  Verify: "검증",
-};
-
-const ACTIVITY_PREFIXES: Array<[RegExp, string, string]> = [
-  [/^Planning\s+(.+)$/iu, "$1을 계획하는 중", "현재 작업을 계획하는 중"],
-  [/^Reviewing\s+(.+)$/iu, "$1을 검토하는 중", "현재 작업을 검토하는 중"],
-  [/^Refining\s+(.+)$/iu, "$1을 다듬는 중", "현재 작업을 다듬는 중"],
-  [/^Auditing\s+(.+)$/iu, "$1을 점검하는 중", "현재 작업을 점검하는 중"],
-  [/^Inspecting\s+(.+)$/iu, "$1을 확인하는 중", "현재 작업을 확인하는 중"],
-  [/^Implementing\s+(.+)$/iu, "$1을 구현하는 중", "현재 작업을 구현하는 중"],
-  [/^Verifying\s+(.+)$/iu, "$1을 검증하는 중", "현재 작업을 검증하는 중"],
-  [/^Testing\s+(.+)$/iu, "$1을 테스트하는 중", "현재 작업을 테스트하는 중"],
-  [/^Running\s+(.+)$/iu, "$1을 실행하는 중", "현재 작업을 실행하는 중"],
-  [/^Updating\s+(.+)$/iu, "$1을 갱신하는 중", "현재 작업을 갱신하는 중"],
-  [/^Fixing\s+(.+)$/iu, "$1을 수정하는 중", "현재 작업을 수정하는 중"],
-  [/^Analyzing\s+(.+)$/iu, "$1을 분석하는 중", "현재 작업을 분석하는 중"],
-  [/^Searching\s+(.+)$/iu, "$1을 검색하는 중", "현재 작업을 검색하는 중"],
-  [/^Reading\s+(.+)$/iu, "$1을 읽는 중", "현재 자료를 읽는 중"],
-  [/^Preparing\s+(.+)$/iu, "$1을 준비하는 중", "현재 작업을 준비하는 중"],
-  [/^Checking\s+(.+)$/iu, "$1을 확인하는 중", "현재 작업을 확인하는 중"],
-  [/^Capturing\s+(.+)$/iu, "$1을 캡처하는 중", "현재 화면을 캡처하는 중"],
-  [/^Recapturing\s+(.+)$/iu, "$1을 다시 캡처하는 중", "현재 화면을 다시 캡처하는 중"],
-  [/^Re-reading\s+(.+)$/iu, "$1을 다시 읽는 중", "관련 자료를 다시 읽는 중"],
-  [/^Rechecking\s+(.+)$/iu, "$1을 다시 확인하는 중", "현재 작업을 다시 확인하는 중"],
-  [/^Revalidating\s+(.+)$/iu, "$1을 다시 검증하는 중", "현재 작업을 다시 검증하는 중"],
-  [/^Applying\s+(.+)$/iu, "$1을 적용하는 중", "변경 사항을 적용하는 중"],
-  [/^Adding\s+(.+)$/iu, "$1을 추가하는 중", "필요한 항목을 추가하는 중"],
-  [/^Creating\s+(.+)$/iu, "$1을 만드는 중", "필요한 항목을 만드는 중"],
-  [/^Patching\s+(.+)$/iu, "$1을 수정하는 중", "파일을 수정하는 중"],
-  [/^Translating\s+(.+)$/iu, "$1을 번역하는 중", "문구를 한글화하는 중"],
-  [/^Localizing\s+(.+)$/iu, "$1을 한글화하는 중", "문구를 한글화하는 중"],
-  [/^Optimizing\s+(.+)$/iu, "$1을 최적화하는 중", "성능을 최적화하는 중"],
-  [/^Measuring\s+(.+)$/iu, "$1을 측정하는 중", "성능을 측정하는 중"],
-  [/^Validating\s+(.+)$/iu, "$1을 검증하는 중", "현재 작업을 검증하는 중"],
-  [/^Rebuilding\s+(.+)$/iu, "$1을 다시 빌드하는 중", "앱을 다시 빌드하는 중"],
-  [/^Launching\s+(.+)$/iu, "$1을 실행하는 중", "앱을 실행하는 중"],
-  [/^Restoring\s+(.+)$/iu, "$1을 복구하는 중", "상태를 복구하는 중"],
-];
-
-const ACTIVITY_TERM_LABELS: Array<[RegExp, string]> = [
-  [/folded and expanded/giu, "접기·펼치기"],
-  [/state logic/giu, "상태 로직"],
-  [/session access/giu, "세션 접근"],
-  [/session status/giu, "세션 상태"],
-  [/activity details/giu, "작업 상세"],
-  [/delegated Codex output/giu, "위임된 Codex 결과"],
-  [/local event stream/giu, "로컬 이벤트 흐름"],
-  [/smoke test execution/giu, "스모크 테스트 실행"],
-  [/render performance/giu, "렌더링 성능"],
-  [/Korean labels/giu, "한글 문구"],
-  [/final visual output/giu, "최종 화면"],
-  [/missing fil(?:e|es|\.\.\.)?/giu, "누락된 파일"],
-  [/dynamic Korean fallback/giu, "동적 한글 표시"],
-  [/optimized renderer/giu, "최적화된 렌더러"],
-  [/detailed drawer/giu, "상세창"],
-];
 
 const LIVE_MODE_MESSAGES: Record<NotchSnapshot["mode"], string> = {
   idle: "Codex 작업 대기 중입니다.",
@@ -215,6 +159,7 @@ let sessionsRenderKey = "";
 let planRenderKey = "";
 let ratesRenderKey = "";
 let artifactsRenderKey = "";
+let usageRenderKey = "";
 let contentFitRenderKey = "";
 let stateSignature = "";
 let hubRenderKey = "";
@@ -251,6 +196,9 @@ const MINUTE_TEXT_REFRESH_MS = 60_000;
 const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
 const BASE_PHASE_FONT_SIZE = 12;
 const MIN_PHASE_FONT_SIZE = 8.5;
+// Both stores already cap a detail at 180 characters; this is the display cut,
+// and every element that shows one clips or clamps on its own besides.
+const ACTIVITY_TEXT_LIMIT = 96;
 const measureCanvas = document.createElement("canvas");
 const measureContext = measureCanvas.getContext("2d");
 // One gauge instance owns the SVG; the renderer only pushes level, tone and
@@ -389,29 +337,31 @@ function localizeSystemText(value: string): string {
   return SYSTEM_TEXT_LABELS[value] ?? value;
 }
 
-function localizeActivityText(value: string): string {
-  const systemText = localizeSystemText(value);
-  const exact = ACTIVITY_TEXT_LABELS[systemText];
-  if (exact) return exact;
-  if (/[가-힣]/u.test(systemText)) return systemText;
+/**
+ * Keeps the author's own wording and only trims it, the way the Claude adapter
+ * already does (`firstSentence` in src/main/claude/claude-transcript.ts).
+ */
+function shortenActivityText(value: string, limit = ACTIVITY_TEXT_LIMIT): string {
+  const firstLine = value.split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim() ?? "";
+  if (!firstLine) return "";
+  // A period earlier than this is usually a version or a file name, not a sentence end.
+  const stop = firstLine.search(/[.!?。](?:\s|$)/u);
+  const sentence = stop >= 8 ? firstLine.slice(0, stop + 1) : firstLine;
+  const compact = sentence.replace(/\s+/gu, " ").trim();
+  return compact.length > limit ? `${compact.slice(0, limit - 1)}…` : compact;
+}
 
-  for (const [pattern, template, fallback] of ACTIVITY_PREFIXES) {
-    const match = systemText.match(pattern);
-    if (!match?.[1]) continue;
-    let subject = match[1];
-    for (const [term, replacement] of ACTIVITY_TERM_LABELS) {
-      subject = subject.replace(term, replacement);
-    }
-    const unrecognizedEnglish = subject
-      .replace(/\b(?:Codex|GPT|GitHub|Windows|Electron|DOM|JSONL|UI|API|X)\b/giu, "")
-      .match(/[A-Za-z]{2,}/u);
-    if (unrecognizedEnglish) return fallback;
-    return template.replace("$1", subject);
-  }
-  const localizedPhase = localizePhase(systemText);
-  return localizedPhase === systemText && /[A-Za-z]{2,}/u.test(systemText)
-    ? "Codex 작업 진행 중"
-    : localizedPhase;
+/**
+ * Only names the store already fixed — a session state or a humanized tool name
+ * — become Korean. Everything else is the agent's sentence about its own work,
+ * so it is shown as written. The renderer used to assemble Korean from English
+ * fragments through 33 prefix rules; anything with an unfamiliar object fell
+ * through to a contentless phrase, which is worse than the original line.
+ */
+function localizeActivityText(value: string): string {
+  const text = localizeSystemText(value).trim();
+  if (!text) return "";
+  return PHASE_LABELS[text.toLowerCase()] ?? shortenActivityText(text);
 }
 
 function isWeeklyRate(rate: RateLimitView): boolean {
@@ -528,6 +478,43 @@ function formatReset(rate: RateLimitView): string {
   const hours = Math.floor(delta / 3_600_000);
   const minutes = Math.floor((delta % 3_600_000) / 60_000);
   return hours > 0 ? `${hours}시간 ${minutes}분` : `${Math.max(1, minutes)}분`;
+}
+
+const WEEKDAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
+
+function weekdayPartLabel(at: number): string {
+  const date = new Date(at);
+  const weekday = WEEKDAY_LABELS[date.getDay()] ?? "";
+  const hour = date.getHours();
+  const part = hour < 6 ? "새벽" : hour < 12 ? "오전" : hour < 18 ? "오후" : "밤";
+  return `${weekday} ${part}`;
+}
+
+/**
+ * `exhaustsAt` is extrapolated from the observed burn rate, not something the
+ * vendor promised, so "예상" has to survive every branch. An empty string means
+ * there is no forecast and the row keeps its plain wording.
+ */
+function formatExhaustEstimate(rate: RateLimitView): string {
+  const exhaustsAt = rate.exhaustsAt ?? null;
+  if (!exhaustsAt) return "";
+  const delta = exhaustsAt - Date.now();
+  if (delta <= 0) return "곧 소진 예상";
+  if (delta < 3_600_000) return `${Math.max(1, Math.round(delta / 60_000))}분 내 소진 예상`;
+  if (delta < 12 * 3_600_000) return `${Math.max(1, Math.round(delta / 3_600_000))}시간 내 소진 예상`;
+  return `${weekdayPartLabel(exhaustsAt)} 소진 예상`;
+}
+
+/**
+ * Only the silence is reported. The local transcript carries no approval signal,
+ * so the notch must not upgrade "nothing was written" into "waiting for you".
+ */
+function formatStallText(stalledSince: number | null | undefined): string {
+  if (!stalledSince) return "";
+  const minutes = Math.floor(Math.max(0, Date.now() - stalledSince) / 60_000);
+  if (minutes < 1) return "잠시 조용함";
+  if (minutes < 60) return `${minutes}분째 조용함`;
+  return `${Math.floor(minutes / 60)}시간째 조용함`;
 }
 
 function primaryRate(): RateLimitView | null {
@@ -791,11 +778,13 @@ function createSessionRow(session: SessionProgress, children: SessionProgress[] 
   const primaryRoot = primary && isSubtaskSession(primary) ? rootSessionFor(primary) : primary;
   const activeRootId = selectedSessionId ?? primaryRoot?.threadId ?? snapshot.primarySessionId;
   const isSelected = session.threadId === activeRootId;
+  const stallText = formatStallText(representative.stalledSince);
   row.className = [
     "session-row",
     isSelected ? "selected" : "",
     session.threadId === primaryRoot?.threadId ? "primary" : "",
     session.access === "localOnly" ? "local-only" : "",
+    stallText ? "stalled" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -826,8 +815,15 @@ function createSessionRow(session: SessionProgress, children: SessionProgress[] 
     ? `${accessLabel} · 하위 작업: ${activityLabel}`
     : `${accessLabel} · ${activityLabel}`;
   phase.textContent = `${phaseLabel} · `;
-  // The elapsed time lives in its own node so the fast path can refresh it
-  // without rebuilding the row.
+  // Both the elapsed clock and the silence counter live in their own nodes so
+  // the fast path can refresh them without rebuilding the row.
+  if (stallText) {
+    const stall = document.createElement("span");
+    stall.className = "session-stall";
+    stall.dataset.threadId = representative.threadId;
+    stall.textContent = stallText;
+    phase.append(stall, " · ");
+  }
   const time = document.createElement("span");
   time.className = "session-time";
   time.dataset.threadId = representative.threadId;
@@ -961,6 +957,11 @@ function updateSessionTimes(): void {
     const session = time.dataset.threadId ? sessionsById.get(time.dataset.threadId) : null;
     if (session) setText(time, formatSessionTime(session));
   }
+  for (const stall of elements.sessionsList.querySelectorAll<HTMLElement>(".session-stall")) {
+    const session = stall.dataset.threadId ? sessionsById.get(stall.dataset.threadId) : null;
+    const text = formatStallText(session?.stalledSince);
+    if (text) setText(stall, text);
+  }
 }
 
 function renderSessions(): void {
@@ -982,6 +983,9 @@ function renderSessions(): void {
       session.attention?.id,
       session.attention?.label,
       session.attention?.detail,
+      // Whether the row carries a silence chip at all, not how long it has been
+      // silent — the counter itself is refreshed in place every minute.
+      session.stalledSince !== null,
     ]),
   ]);
 
@@ -1207,8 +1211,9 @@ function rateValueText(rate: RateLimitView): string {
   return `${Math.round(rate.remainingPercent)}% 남음 · ${reset}${reset === "충전 중" ? "" : " 후 충전"}`;
 }
 
-// The reset countdown is the only minute-scale text in the card, so it is
-// refreshed in place instead of keeping a minute bucket in the render key.
+// The reset countdown and the exhaustion forecast are the only minute-scale
+// texts in the card, so they are refreshed in place instead of keeping a minute
+// bucket in the render key.
 function updateRateResetTexts(): void {
   const ratesById = new Map(snapshot.rateLimits.map((rate) => [rate.id, rate]));
   for (const item of elements.rateList.querySelectorAll<HTMLElement>(".rate-item")) {
@@ -1218,12 +1223,28 @@ function updateRateResetTexts(): void {
     const text = rateValueText(rate);
     setText(value, text);
     setTitle(value, text);
+    const exhaust = item.querySelector<HTMLElement>(".rate-exhaust");
+    const estimate = formatExhaustEstimate(rate);
+    if (exhaust && estimate) {
+      setText(exhaust, estimate);
+      setTitle(exhaust, `${ratePeriodLabel(rate)} ${estimate}`);
+    }
   }
+}
+
+// The silence counter ticks on the same clock as everything else; whether the
+// chip exists at all is still decided by a full render.
+function refreshStallText(): void {
+  if (elements.stallNote.hidden) return;
+  const text = formatStallText(currentDisplaySession()?.stalledSince);
+  if (text) setText(elements.stallNote, text);
 }
 
 function refreshMinuteTexts(): void {
   if (folded && !foldTransition) return;
   updateRateResetTexts();
+  refreshStallText();
+  updateSessionTimes();
   if (!artifactsNewestUpdatedAt || artifactAction) return;
   setText(elements.artifactsStatus, formatArtifactAge(artifactsNewestUpdatedAt));
 }
@@ -1233,7 +1254,14 @@ function renderRates(): void {
     .sort((left, right) => Number(isWeeklyRate(right)) - Number(isWeeklyRate(left)))
     .slice(0, 2);
   const nextKey = JSON.stringify(
-    visibleRates.map((rate) => [rate.id, rate.label, rate.remainingPercent, rate.resetsAt]),
+    visibleRates.map((rate) => [
+      rate.id,
+      rate.label,
+      rate.remainingPercent,
+      rate.resetsAt,
+      // Only whether a forecast exists; its wording is refreshed in place.
+      Boolean(rate.exhaustsAt),
+    ]),
   );
   if (nextKey === ratesRenderKey) {
     // The key deliberately omits the clock so an unchanged limit does not rebuild
@@ -1261,7 +1289,18 @@ function renderRates(): void {
     fill.style.width = `${Math.max(0, Math.min(100, rate.remainingPercent))}%`;
     fill.style.setProperty("--rate-color", rateColor(rate.remainingPercent));
     track.append(fill);
-    item.append(label, value, track);
+    item.append(label, value);
+    // The forecast gets its own line rather than a longer value: appended inline
+    // it was the first thing the ellipsis ate, and it is the actionable half.
+    const estimate = formatExhaustEstimate(rate);
+    if (estimate) {
+      const exhaust = document.createElement("span");
+      exhaust.className = "rate-exhaust";
+      exhaust.textContent = estimate;
+      exhaust.title = `${ratePeriodLabel(rate)} ${estimate}`;
+      item.append(exhaust);
+    }
+    item.append(track);
     elements.rateList.append(item);
   }
   ratesRenderKey = nextKey;
@@ -1320,6 +1359,14 @@ function render(): void {
     : showActivitySummary
       ? cleanPhase
       : cleanDetail;
+
+  // Silence is reported next to the clock, never inside the phase headline: it
+  // is an observation about the transcript, not a state the agent declared.
+  const stallText = attention ? "" : formatStallText(displaySession?.stalledSince);
+  setData(document.body, "stalled", String(Boolean(stallText)));
+  setHidden(elements.stallNote, !stallText);
+  setText(elements.stallNote, stallText);
+  setTitle(elements.stallNote, stallText ? `${stallText} · 마지막 기록이 도구 호출입니다` : "");
 
   const elapsedLabel = formatDuration(displayElapsedMs);
   setText(elements.phase, activitySummary);
@@ -1448,7 +1495,16 @@ function render(): void {
   setText(elements.currentModel, liveModel);
   setTitle(elements.currentModel, liveModel);
   renderRates();
+  renderUsage(displaySession, subtaskOnlyView);
   renderArtifacts(subtaskOnlyView ? [] : snapshot.artifacts, "artifact-history");
+  // Any extra card in the right column tightens the rhythm for all of them, so
+  // the roster and the attribution panel are counted the same way artifacts are.
+  document.body.classList.toggle(
+    "dense-drawer",
+    document.body.classList.contains("has-artifacts") ||
+      !elements.subagentCard.hidden ||
+      !elements.usageCard.hidden,
+  );
   renderControls(displaySession);
   const nextContentFitKey = JSON.stringify([
     expanded,
@@ -1465,6 +1521,8 @@ function render(): void {
     String(diff.removed).length,
     showDetails,
     snapshot.artifacts.length,
+    // The silence chip shares the compact line, so its width has to be measured.
+    stallText.replace(/\d/gu, "0"),
   ]);
   if (nextContentFitKey !== contentFitRenderKey) {
     contentFitRenderKey = nextContentFitKey;
@@ -1533,9 +1591,68 @@ function formatTokens(value: number | null): string {
   return String(Math.round(value));
 }
 
+function subagentRosterVisible(session: SessionProgress | null): boolean {
+  return snapshot.vendor === "claude" && (session?.subagents.length ?? 0) > 0;
+}
+
+/**
+ * Token attribution. Claude slices it by subagent type and Codex by subtask, so
+ * the panel answers "where did the window go" for both.
+ */
+function renderUsage(session: SessionProgress | null, suppressed = false): void {
+  const slices = suppressed ? [] : snapshot.usage ?? [];
+  // Roster wins the strip. On the Claude side `usage` is sliced by subagent type,
+  // which is the same spend the roster already lists — with state, model and
+  // duration besides — so drawing both restates one number twice and pushes the
+  // instruction card out of the drawer. Artifacts stay hidden for the same reason.
+  const show = slices.length > 0 && !subagentRosterVisible(session);
+  setHidden(elements.usageCard, !show);
+  // Artifacts yield to attribution for the same reason they yield to the
+  // roster: three stacked cards push the instruction row past the drawer, and
+  // "where did the tokens go" is the one the user opened this panel for.
+  setData(document.body, "usage", String(show));
+  if (!show) {
+    usageRenderKey = "";
+    return;
+  }
+
+  const total = slices.reduce((sum, slice) => sum + slice.tokens, 0);
+  setText(elements.usageSummary, `합계 ${formatTokens(total || null)}`);
+
+  const nextKey = JSON.stringify(slices);
+  if (nextKey === usageRenderKey) return;
+  usageRenderKey = nextKey;
+
+  const fragment = document.createDocumentFragment();
+  for (const slice of slices) {
+    const share = Math.max(0, Math.min(1, slice.share));
+    const row = document.createElement("div");
+    row.className = "usage-row";
+
+    const bar = document.createElement("span");
+    bar.className = "usage-bar";
+    const fill = document.createElement("i");
+    fill.className = "usage-fill";
+    fill.style.width = `${Math.round(share * 100)}%`;
+    const name = document.createElement("span");
+    name.className = "usage-name";
+    name.textContent = slice.label || slice.id;
+    name.title = `${slice.label || slice.id} · ${Math.round(share * 100)}%`;
+    bar.append(fill, name);
+
+    const tokens = document.createElement("span");
+    tokens.className = "usage-tokens";
+    tokens.textContent = formatTokens(slice.tokens);
+
+    row.append(bar, tokens);
+    fragment.append(row);
+  }
+  elements.usageList.replaceChildren(fragment);
+}
+
 function renderSubagents(session: SessionProgress | null): void {
   const agents = session?.subagents ?? [];
-  const show = snapshot.vendor === "claude" && agents.length > 0;
+  const show = subagentRosterVisible(session);
   setHidden(elements.subagentCard, !show);
   // The roster is the Claude notch's own panel and it competes with artifacts
   // for the same strip of drawer. Both at once overflows, and the roster is the
@@ -1657,6 +1774,7 @@ function refreshElapsedTexts(): void {
   const displaySession = currentDisplaySession();
   const displayElapsedMs = displaySession ? sessionElapsedMs(displaySession) : snapshot.elapsedMs;
   setText(elements.elapsed, formatDuration(displayElapsedMs));
+  refreshStallText();
   updateSessionTimes();
 }
 

@@ -491,6 +491,7 @@ export class ClaudeSessionStore extends EventEmitter {
       timeline: [],
       contextUsed: null,
       tokensUsed: null,
+      stalledSince: null,
     };
   }
 

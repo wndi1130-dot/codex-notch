@@ -48,6 +48,12 @@ export interface RateLimitView {
   remainingPercent: number;
   resetsAt: number | null;
   windowMinutes: number | null;
+  /**
+   * Epoch at which the observed burn rate would empty this bucket, or null when
+   * there is not enough history to say. Knowing 3% is left matters far less than
+   * knowing whether that is two hours or two days.
+   */
+  exhaustsAt?: number | null;
 }
 
 export interface AttentionRequest {
@@ -75,6 +81,19 @@ export interface SubagentUse {
   durationMs: number | null;
   totalTokens: number | null;
   toolUseCount: number | null;
+}
+
+/**
+ * Where the tokens went. Both agents can attribute their spend — Claude by
+ * subagent type, Codex by subtask — which is what turns "the weekly limit is
+ * nearly gone" into something the user can act on.
+ */
+export interface UsageSlice {
+  id: string;
+  label: string;
+  tokens: number;
+  /** Fraction of the measured window, 0..1. */
+  share: number;
 }
 
 /** A step the agent has passed through, in the order it happened. */
@@ -110,6 +129,13 @@ export interface SessionProgress {
   /** Fraction of the model's context window already occupied, when it is knowable. */
   contextUsed: number | null;
   tokensUsed: number | null;
+  /**
+   * Epoch of the last record when the session appears stuck mid-tool — the last
+   * thing written was a tool call and nothing has followed it for a while. This
+   * is an inference, not a reported state, so the UI must phrase it as silence
+   * observed rather than claim the agent is waiting for approval.
+   */
+  stalledSince: number | null;
 }
 
 export interface NotchSnapshot {
@@ -126,6 +152,8 @@ export interface NotchSnapshot {
   sessions: SessionProgress[];
   artifacts: ArtifactView[];
   rateLimits: RateLimitView[];
+  /** Token attribution over a recent window, largest first. */
+  usage: UsageSlice[];
   updatedAt: number;
 }
 
@@ -220,6 +248,7 @@ export function emptySnapshot(vendor: AgentVendor): NotchSnapshot {
     sessions: [],
     artifacts: [],
     rateLimits: [],
+    usage: [],
     updatedAt: 0,
   };
 }

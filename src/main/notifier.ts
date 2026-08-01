@@ -2,9 +2,17 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app, Notification } from "electron";
-import type { AttentionRequest, NotchSnapshot, RateLimitView } from "../shared/contracts";
+import type {
+  AgentVendor,
+  AttentionRequest,
+  NotchSnapshot,
+  RateLimitView,
+  SessionProgress,
+} from "../shared/contracts";
 
-const STATE_VERSION = 1;
+// v2 keys carry the vendor. v1 entries are dropped instead of reused, which
+// costs at most one duplicate notification on the first run after an upgrade.
+const STATE_VERSION = 2;
 const STATE_FILE = "notification-state.json";
 const ATTENTION_MAX_AGE_MS = 10 * 60 * 1_000;
 const ATTENTION_TTL_MS = 24 * 60 * 60 * 1_000;
@@ -13,6 +21,11 @@ const ATTENTION_LIMIT = 500;
 const RATE_COOLDOWN_MS = 15 * 60 * 1_000;
 const RESET_MAX_DELAY_MS = 7 * 24 * 60 * 60 * 1_000;
 const PERSIST_DEBOUNCE_MS = 2_000;
+// How long a session may write nothing before the silence is worth reporting.
+const STALL_NOTICE_MS = 5 * 60 * 1_000;
+const WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
+
+const VENDOR_NAMES: Record<AgentVendor, string> = { codex: "Codex", claude: "Claude" };
 
 export type RateBand = "normal" | "low" | "critical" | "refilled";
 
@@ -30,15 +43,36 @@ const BAND_RANK: Record<RateBand, number> = { refilled: 0, normal: 1, low: 2, cr
 
 const BAND_MESSAGES: Record<RateBand, string | null> = {
   normal: null,
-  low: "20% 남음",
-  critical: "10% 남음",
+  low: "한도 20% 남음",
+  critical: "한도 10% 남음",
   refilled: "한도 충전 완료",
 };
 
+/** What the notifier hands to the presenter; the toast itself stays injectable. */
+export interface NotifierToast {
+  title: string;
+  body: string;
+  /** Set only when clicking the toast can open the session that raised it. */
+  threadId: string | null;
+}
+
+export interface NotifierOptions {
+  statePath?: string | null;
+  /** Injection seam: tests collect toasts instead of showing them. */
+  present?: (toast: NotifierToast) => void;
+}
+
 interface RateState {
+  vendor: AgentVendor;
   band: RateBand;
   label: string;
+  windowMinutes: number | null;
   notifiedAt: number;
+}
+
+interface StallState {
+  /** The `stalledSince` value already reported, so one silence notifies once. */
+  notifiedFor: number | null;
 }
 
 interface ResetTimer {
@@ -69,16 +103,52 @@ export function shouldAnnounceBand(previous: RateBand, next: RateBand): boolean 
   return next === "refilled" || BAND_RANK[next] > BAND_RANK[previous];
 }
 
-function attentionSignature(attention: AttentionRequest): string {
+/**
+ * Both agents share one notch, so every limit message names the one it is about:
+ * "20% 남음" alone leaves the user guessing whose week is running out.
+ */
+export function rateNotificationTitle(
+  vendor: AgentVendor,
+  band: RateBand,
+  windowMinutes: number | null,
+): string | null {
+  const message = BAND_MESSAGES[band];
+  if (!message) return null;
+  const window =
+    windowMinutes === null ? "" : `${windowMinutes >= WEEKLY_WINDOW_MINUTES ? "주간" : "세션"} `;
+  return `${VENDOR_NAMES[vendor]} ${window}${message}`;
+}
+
+/**
+ * Silence is the only thing observed here. The local records show a tool call
+ * with nothing after it, which is not evidence that the agent is waiting for an
+ * approval, so the wording must not claim it is.
+ */
+export function stallNotificationBody(
+  vendor: AgentVendor,
+  silentMs: number,
+  label: string,
+): string {
+  const minutes = Math.max(1, Math.floor(silentMs / 60_000));
+  const sentence = `${VENDOR_NAMES[vendor]} 세션이 ${minutes}분째 조용합니다.`;
+  return label ? `${label} — ${sentence}` : sentence;
+}
+
+function attentionSignature(vendor: AgentVendor, attention: AttentionRequest): string {
   // jsonl-session-store falls back to a file-mtime timestamp when a tool call
   // carries no call id, so the same request can reappear under a fresh id on
   // every poll. The stable fields become a secondary dedupe key; detail is part
   // of the hash because label is derived from kind alone and would otherwise
-  // collapse every approval in a thread into one.
+  // collapse every approval in a thread into one. The vendor joins them because
+  // the two agents number their threads independently.
   return createHash("sha1")
-    .update([attention.threadId, attention.kind, attention.label, attention.detail ?? ""].join("\u0000"))
+    .update([vendor, attention.threadId, attention.kind, attention.label, attention.detail ?? ""].join("\x00"))
     .digest("hex")
     .slice(0, 16);
+}
+
+function sessionLabel(session: SessionProgress): string {
+  return session.title.trim() || session.cwdLabel.trim();
 }
 
 function defaultStatePath(): string | null {
@@ -93,25 +163,40 @@ function defaultStatePath(): string | null {
 export class NotchNotifier {
   readonly #openThread: (threadId: string) => void;
   readonly #statePath: string | null;
+  readonly #present: (toast: NotifierToast) => void;
+  // Every map below is keyed by `${vendor}:...`: the two agents mint ids in
+  // separate namespaces, so an unqualified key would let a Codex bucket and a
+  // Claude bucket that happen to share an id overwrite each other's band.
   readonly #rates = new Map<string, RateState>();
   readonly #resetTimers = new Map<string, ResetTimer>();
+  readonly #stalls = new Map<string, StallState>();
   readonly #attention = new Map<string, number>();
-  #initialized = false;
+  readonly #seen = new Set<AgentVendor>();
+  #quietUntil: number | null = null;
   #restored = false;
   #persistTimer: NodeJS.Timeout | null = null;
   #persistQueue: Promise<void> = Promise.resolve();
 
-  constructor(openThread: (threadId: string) => void, statePath = defaultStatePath()) {
+  constructor(openThread: (threadId: string) => void, options: NotifierOptions = {}) {
     this.#openThread = openThread;
-    this.#statePath = statePath;
+    this.#statePath = options.statePath === undefined ? defaultStatePath() : options.statePath;
+    this.#present = options.present ?? ((toast) => this.#showNotification(toast));
     void this.#restore();
   }
 
-  handle(snapshot: NotchSnapshot): void {
-    const now = Date.now();
-    this.#handleAttention(snapshot.attention, now);
-    for (const rate of snapshot.rateLimits) this.#handleRate(rate, now);
-    this.#initialized = true;
+  handle(snapshot: NotchSnapshot, now = Date.now()): void {
+    this.#handleAttention(snapshot.vendor, snapshot.attention, now);
+    for (const rate of snapshot.rateLimits) this.#handleRate(snapshot.vendor, rate, now);
+    this.#handleStalls(snapshot, now);
+    this.#seen.add(snapshot.vendor);
+  }
+
+  /**
+   * Suppress toasts until `quietUntil`. State keeps advancing while quiet — see
+   * `#notify` for why that is not the same thing as the rate cooldown.
+   */
+  setQuietUntil(quietUntil: number | null): void {
+    this.#quietUntil = quietUntil !== null && Number.isFinite(quietUntil) ? quietUntil : null;
   }
 
   dispose(): void {
@@ -123,10 +208,10 @@ export class NotchNotifier {
     this.#persistNow();
   }
 
-  #handleAttention(attention: AttentionRequest | null, now: number): void {
+  #handleAttention(vendor: AgentVendor, attention: AttentionRequest | null, now: number): void {
     if (!attention) return;
-    const idKey = `id:${attention.id}`;
-    const signatureKey = `sig:${attentionSignature(attention)}`;
+    const idKey = `id:${vendor}:${attention.id}`;
+    const signatureKey = `sig:${attentionSignature(vendor, attention)}`;
     const signatureSeenAt = this.#attention.get(signatureKey);
     const known =
       this.#attention.has(idKey) ||
@@ -134,44 +219,48 @@ export class NotchNotifier {
     this.#remember(idKey, now);
     this.#remember(signatureKey, now);
     if (known) return;
-    // Absorb the whole first snapshot, and anything Codex raised long before it,
-    // so a restart never replays approval requests the user has already seen.
-    if (!this.#initialized || !this.#restored) return;
+    // Absorb the whole first snapshot of each agent, and anything raised long
+    // before it, so a restart never replays approval requests already seen.
+    if (!this.#seen.has(vendor) || !this.#restored) return;
     if (now - attention.createdAt > ATTENTION_MAX_AGE_MS) return;
 
-    const notification = new Notification({
-      title: attention.label,
-      body:
-        attention.detail ??
-        (attention.openThreadId
-          ? "Codex에서 응답이 필요합니다. 클릭하면 작업을 엽니다."
-          : "외부 Codex 세션에서 응답이 필요합니다. 노치에서 로컬 미리보기를 확인하세요."),
-      silent: false,
-    });
-    if (attention.openThreadId) {
-      notification.on("click", () => this.#openThread(attention.openThreadId!));
-    }
-    notification.show();
+    const name = VENDOR_NAMES[vendor];
+    this.#notify(
+      {
+        title: `${name} · ${attention.label}`,
+        body:
+          attention.detail ??
+          (attention.openThreadId
+            ? `${name}에서 응답이 필요합니다. 클릭하면 작업을 엽니다.`
+            : `외부 ${name} 세션에서 응답이 필요합니다. 노치에서 로컬 미리보기를 확인하세요.`),
+        threadId: attention.openThreadId ?? null,
+      },
+      now,
+    );
   }
 
-  #handleRate(rate: RateLimitView, now: number): void {
-    const previous = this.#rates.get(rate.id);
+  #handleRate(vendor: AgentVendor, rate: RateLimitView, now: number): void {
+    const key = `${vendor}:${rate.id}`;
+    const previous = this.#rates.get(key);
     if (!previous) {
       // Seed the band on first sight; the current level is not news.
-      this.#rates.set(rate.id, {
+      this.#rates.set(key, {
+        vendor,
         band: nextRateBand("normal", rate.remainingPercent),
         label: rate.label,
+        windowMinutes: rate.windowMinutes,
         notifiedAt: 0,
       });
     } else {
       previous.label = rate.label;
-      this.#applyBand(rate.id, nextRateBand(previous.band, rate.remainingPercent), rate.remainingPercent, now);
+      previous.windowMinutes = rate.windowMinutes;
+      this.#applyBand(key, nextRateBand(previous.band, rate.remainingPercent), rate.remainingPercent, now);
     }
-    this.#scheduleReset(rate, now);
+    this.#scheduleReset(vendor, rate, now);
   }
 
-  #applyBand(id: string, next: RateBand, remainingPercent: number | null, now: number): void {
-    const state = this.#rates.get(id);
+  #applyBand(key: string, next: RateBand, remainingPercent: number | null, now: number): void {
+    const state = this.#rates.get(key);
     if (!state || state.band === next) return;
     const announce = shouldAnnounceBand(state.band, next);
     if (!announce) {
@@ -184,39 +273,112 @@ export class NotchNotifier {
     // window would silently lose the more urgent message.
     if (now - state.notifiedAt < RATE_COOLDOWN_MS) return;
     state.band = next;
-    state.notifiedAt = now;
-    this.#showRateNotification(state.label, next, remainingPercent);
+    // Quiet hours are the opposite case: the band is committed and only the
+    // toast is dropped, so `notifiedAt` moves only when something was shown.
+    if (this.#showRateNotification(state, next, remainingPercent, now)) state.notifiedAt = now;
   }
 
-  #scheduleReset(rate: RateLimitView, now: number): void {
-    const existing = this.#resetTimers.get(rate.id);
+  #scheduleReset(vendor: AgentVendor, rate: RateLimitView, now: number): void {
+    const key = `${vendor}:${rate.id}`;
+    const existing = this.#resetTimers.get(key);
     if (existing && existing.resetsAt === rate.resetsAt) return;
     if (existing) {
       clearTimeout(existing.timer);
-      this.#resetTimers.delete(rate.id);
+      this.#resetTimers.delete(key);
     }
     if (rate.resetsAt === null) return;
     const delay = rate.resetsAt - now;
     if (delay <= 0 || delay > RESET_MAX_DELAY_MS) return;
     const timer = setTimeout(() => {
-      this.#resetTimers.delete(rate.id);
+      this.#resetTimers.delete(key);
       // The refilled band owns the message; the timer only reports that the
       // window rolled over, which keeps one notification path for the refill.
-      this.#applyBand(rate.id, "refilled", null, Date.now());
+      this.#applyBand(key, "refilled", null, Date.now());
     }, delay);
-    this.#resetTimers.set(rate.id, { resetsAt: rate.resetsAt, timer });
+    this.#resetTimers.set(key, { resetsAt: rate.resetsAt, timer });
   }
 
-  #showRateNotification(label: string, band: RateBand, remainingPercent: number | null): void {
-    const message = BAND_MESSAGES[band];
-    if (!message) return;
-    new Notification({
-      title: `Codex · ${message}`,
-      body:
-        remainingPercent === null
-          ? `${label} 한도를 다시 사용할 수 있습니다.`
-          : `${label}: ${Math.round(remainingPercent)}% 남음`,
-    }).show();
+  #showRateNotification(
+    state: RateState,
+    band: RateBand,
+    remainingPercent: number | null,
+    now: number,
+  ): boolean {
+    const title = rateNotificationTitle(state.vendor, band, state.windowMinutes);
+    if (!title) return false;
+    return this.#notify(
+      {
+        title,
+        body:
+          remainingPercent === null
+            ? `${state.label} 한도를 다시 사용할 수 있습니다.`
+            : `${state.label}: ${Math.round(remainingPercent)}% 남음`,
+        threadId: null,
+      },
+      now,
+    );
+  }
+
+  #handleStalls(snapshot: NotchSnapshot, now: number): void {
+    const vendor = snapshot.vendor;
+    const live = new Set<string>();
+    for (const session of snapshot.sessions) {
+      const key = `${vendor}:${session.threadId}`;
+      live.add(key);
+      let state = this.#stalls.get(key);
+      if (!state) {
+        state = { notifiedFor: null };
+        this.#stalls.set(key, state);
+      }
+      const since = session.stalledSince;
+      // Work resumed, so the next silence is a new episode and rearms the notice.
+      if (since === null) {
+        state.notifiedFor = null;
+        continue;
+      }
+      if (state.notifiedFor === since) continue;
+      if (now - since < STALL_NOTICE_MS) continue;
+      state.notifiedFor = since;
+      // An attention request already named what the session wants and says more
+      // than silence does, so it wins and this episode passes without a toast.
+      if (session.attention || snapshot.attention?.threadId === session.threadId) continue;
+      // A restart finds long-dead sessions still marked stalled; absorb them
+      // with the agent's first snapshot instead of announcing a backlog.
+      if (!this.#seen.has(vendor)) continue;
+      this.#notify(
+        {
+          title: `${VENDOR_NAMES[vendor]} · 조용한 세션`,
+          body: stallNotificationBody(vendor, now - since, sessionLabel(session)),
+          threadId: session.openThreadId,
+        },
+        now,
+      );
+    }
+    for (const key of this.#stalls.keys()) {
+      if (key.startsWith(`${vendor}:`) && !live.has(key)) this.#stalls.delete(key);
+    }
+  }
+
+  /**
+   * The one place a toast is emitted, and the only place quiet hours apply.
+   *
+   * Quiet hours are deliberately not a cooldown. The rate cooldown returns
+   * before the band is committed, so the transition is still pending and the
+   * message is still owed. Quiet hours let every transition commit and drop only
+   * the toast, which is what keeps a band that passed while muted from being
+   * announced again once the mute expires.
+   */
+  #notify(toast: NotifierToast, now: number): boolean {
+    if (this.#quietUntil !== null && now < this.#quietUntil) return false;
+    this.#present(toast);
+    return true;
+  }
+
+  #showNotification(toast: NotifierToast): void {
+    const notification = new Notification({ title: toast.title, body: toast.body, silent: false });
+    const threadId = toast.threadId;
+    if (threadId) notification.on("click", () => this.#openThread(threadId));
+    notification.show();
   }
 
   #remember(key: string, now: number): void {

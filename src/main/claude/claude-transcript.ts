@@ -5,6 +5,7 @@ import type {
   SubagentUse,
 } from "../../shared/contracts";
 import { EMPTY_DIFF } from "../../shared/contracts";
+import { detectStall } from "../agent-insight";
 
 /**
  * Claude does not publish the model's real context size in the transcript, so the
@@ -77,6 +78,8 @@ export interface ClaudeParseState {
   subagentLines: { added: number; removed: number };
   editLines: { added: number; removed: number };
   dispatches: Map<string, AgentDispatch>;
+  /** The newest record seen, and whether it left a tool call unanswered. */
+  lastRecord: { at: number; awaitingTool: boolean } | null;
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -175,6 +178,7 @@ function emptySession(sessionId: string, modifiedAt: number): SessionProgress {
     timeline: [],
     contextUsed: null,
     tokensUsed: null,
+    stalledSince: null,
   };
 }
 
@@ -208,6 +212,7 @@ export function createClaudeParseState(
     subagentLines: { added: 0, removed: 0 },
     editLines: { added: 0, removed: 0 },
     dispatches: new Map<string, AgentDispatch>(),
+    lastRecord: null,
   };
 }
 
@@ -387,6 +392,11 @@ function applyAssistant(
   }
 
   const stopReason = asString(message.stop_reason);
+  // A turn that ends on a tool call is the one shape that can go silent while
+  // still looking active; the tool result record is what closes it again.
+  if (stopReason === "tool_use" || sawToolUse) {
+    state.lastRecord = { at: timestamp, awaitingTool: true };
+  }
   if (stopReason === "end_turn" || stopReason === "stop_sequence" || stopReason === "max_tokens") {
     session.mode = "complete";
     session.phase = "완료";
@@ -490,6 +500,8 @@ export function applyClaudeChunk(
     const timestamp = recordTime(record, state.modifiedAt);
     session.updatedAt = Math.max(session.updatedAt, timestamp);
     state.startedAt = state.startedAt === null ? timestamp : Math.min(state.startedAt, timestamp);
+    // Any record breaks the silence; applyAssistant re-opens it for a tool call.
+    state.lastRecord = { at: timestamp, awaitingTool: false };
 
     if (!state.cwd) {
       const cwd = asString(record.cwd);
@@ -556,6 +568,13 @@ export function finalizeClaudeState(state: ClaudeParseState, now: number): Sessi
     session.phase = "대기";
     session.detail = "작업 완료";
   }
+
+  const settled =
+    session.mode === "complete" || session.mode === "error" || session.mode === "idle";
+  session.stalledSince = detectStall(
+    state.lastRecord ? { ...state.lastRecord, settled } : null,
+    now,
+  );
 
   return session;
 }

@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { attributeUsage } from "../src/main/agent-insight";
+import { claudeUsageEntries } from "../src/main/claude/claude-service";
 import {
   ClaudeSessionStore,
   encodeProjectDirectory,
@@ -333,6 +335,73 @@ test("resets context occupancy at a compact boundary and ignores sidechain recor
     }),
   ]);
   assert.equal(withSidechain.tokensUsed, 54);
+});
+
+test("flags a tool_use turn that stayed quiet and clears it once the result lands", () => {
+  const pending = [
+    assistant({
+      offsetMs: 0,
+      messageId: "msg_tool",
+      stopReason: "tool_use",
+      content: [{ type: "tool_use", id: "toolu_bash", name: "Bash", input: {} }],
+      usage: { input_tokens: 4, output_tokens: 40, cache_read_input_tokens: 1_000 },
+    }),
+  ];
+
+  assert.equal(parse(pending, baseTime + 60_000).stalledSince, null);
+  assert.equal(parse(pending, baseTime + 6 * 60_000).stalledSince, baseTime);
+
+  const answered = parse(
+    [...pending, toolResult({ offsetMs: 1_000, toolUseId: "toolu_bash" })],
+    baseTime + 6 * 60_000,
+  );
+  assert.equal(answered.stalledSince, null);
+});
+
+test("splits recent spend between the thread and its finished subagents", () => {
+  const session = parse([
+    agentDispatch,
+    toolResult({
+      offsetMs: 5_000,
+      toolUseId: "toolu_agent",
+      toolUseResult: {
+        status: "completed",
+        agentId: "a992309f33e52c245",
+        agentType: "general-purpose",
+        totalDurationMs: 385_345,
+        totalTokens: 79_318,
+        totalToolUseCount: 4,
+      },
+    }),
+    toolResult({
+      offsetMs: 6_000,
+      toolUseId: "toolu_running",
+      toolUseResult: {
+        isAsync: true,
+        status: "async_launched",
+        agentId: "b81103ff21ca9d117",
+        agentType: "Explore",
+        // A running subagent has no total yet, so it must not appear at all.
+        totalTokens: null,
+      },
+    }),
+  ]);
+
+  const entries = claudeUsageEntries([session], baseTime + 60_000);
+  assert.deepEqual(entries, [
+    { label: "본작업", tokens: 125 },
+    { label: "general-purpose", tokens: 79_318 },
+  ]);
+
+  const slices = attributeUsage(entries, 6);
+  assert.deepEqual(
+    slices.map((slice) => slice.label),
+    ["general-purpose", "본작업"],
+  );
+  assert.ok(Math.abs(slices.reduce((sum, slice) => sum + slice.share, 0) - 1) < 1e-9);
+
+  // A session that has not been touched for a day no longer describes this window.
+  assert.deepEqual(claudeUsageEntries([session], baseTime + 25 * 60 * 60_000), []);
 });
 
 test("maps todo files to timeline steps in numeric order", () => {

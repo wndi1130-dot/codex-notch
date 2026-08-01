@@ -40,6 +40,7 @@ function sessionWithArtifact(filePath: string, exists = true): SessionProgress {
     timeline: [],
     contextUsed: null,
     tokensUsed: null,
+    stalledSince: null,
   };
 }
 
