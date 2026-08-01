@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' data:; script-src 'self'" />
+    <title>Codex Notch</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body data-mode="idle" data-attention="none">
+    <main id="notch" class="notch" aria-live="polite">
+      <header class="notch-bar">
+        <button id="sessions-toggle" class="sessions-toggle" type="button" aria-label="최근 Codex 작업 보기">
+          <span class="chevron">&#8249;</span>
+          <span id="session-count" class="session-count">0</span>
+        </button>
+
+        <div id="activity-toggle" class="activity-toggle" role="button" tabindex="0" aria-label="Codex 노치 펼치기">
+          <div class="brand" aria-label="Codex Notch">
+            <img src="./codex-logo.png" alt="" aria-hidden="true" />
+            <button id="model-toggle" class="model-toggle" type="button" aria-label="모델과 EFFORT 선택" aria-expanded="false">
+              <span aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div id="status-core" class="status-core">
+            <span class="phase-line">
+              <span id="attention-chip" class="attention-chip" hidden></span>
+              <span id="phase" class="phase">준비됨</span>
+            </span>
+            <span id="compact-line" class="compact-line">
+              <span id="compact-plan" class="compact-plan" hidden>
+                <span id="compact-plan-value">0/0단계</span>
+              </span>
+              <strong id="elapsed">0분 00초</strong>
+              <span id="compact-diff" class="compact-diff" hidden>
+                <span class="plus">+<b id="compact-added">0</b></span>
+                <span class="minus">−<b id="compact-removed">0</b></span>
+              </span>
+              <span id="detail" class="compact-detail">Codex 작업을 기다리는 중</span>
+            </span>
+          </div>
+
+          <div id="limit-ring" class="limit-ring" aria-label="Codex 세션 상태">
+            <div class="ring-inner">
+              <span id="limit-liquid" class="limit-liquid" aria-hidden="true"></span>
+              <span class="ring-hand" aria-hidden="true"></span>
+              <span id="limit-value"></span>
+            </div>
+          </div>
+        </div>
+
+        <section id="model-popover" class="model-popover" aria-label="모델과 EFFORT 선택" hidden>
+          <div class="picker-row">
+            <span>MODEL</span>
+            <div class="picker-control">
+              <button id="model-prev" type="button" aria-label="이전 모델">&#8249;</button>
+              <strong id="model-value">불러오는 중</strong>
+              <button id="model-next" type="button" aria-label="다음 모델">&#8250;</button>
+            </div>
+          </div>
+          <div class="picker-row">
+            <span>EFFORT</span>
+            <div class="picker-control">
+              <button id="effort-prev" type="button" aria-label="이전 EFFORT">&#8249;</button>
+              <strong id="effort-value">—</strong>
+              <button id="effort-next" type="button" aria-label="다음 EFFORT">&#8250;</button>
+            </div>
+          </div>
+          <p>완료 작업은 바로 계속하고, 진행 중이면 다음 턴에 적용</p>
+        </section>
+      </header>
+
+      <button id="fold-toggle" class="fold-toggle" type="button" aria-label="노치 숨기기">
+        <span class="fold-chevron" aria-hidden="true"></span>
+      </button>
+
+      <section class="drawer" aria-label="Codex 작업 상세">
+        <aside class="sessions-panel">
+          <div class="panel-heading">
+            <div>
+              <span class="eyebrow">작업 구조</span>
+              <h2>본작업</h2>
+            </div>
+            <span id="connection-state" class="connection-state">로컬</span>
+          </div>
+          <div id="sessions-list" class="sessions-list"></div>
+        </aside>
+
+        <section class="activity-panel">
+          <div class="activity-card reasoning-card">
+            <span id="current-work-label" class="eyebrow">현재 작업</span>
+            <p id="reasoning-detail">Codex 작업을 기다리는 중입니다.</p>
+          </div>
+
+          <div id="activity-grid" class="activity-grid">
+            <div class="activity-card plan-card">
+              <div class="card-title-row">
+                <span class="eyebrow">계획</span>
+                <span id="plan-progress">0/0</span>
+              </div>
+              <div id="plan-list" class="plan-list empty-state">진행 중인 계획 없음</div>
+            </div>
+
+            <div class="activity-card stats-card">
+              <span class="eyebrow">변경 내역</span>
+              <div class="live-model-row">
+                <span>사용 모델</span>
+                <strong id="current-model">확인 중</strong>
+              </div>
+              <div class="diff-row">
+                <span class="diff plus">+<strong id="diff-added">0</strong></span>
+                <span class="diff minus">−<strong id="diff-removed">0</strong></span>
+                <span class="files"><strong id="diff-files">0</strong>개 파일</span>
+              </div>
+              <div id="rate-list" class="rate-list"></div>
+            </div>
+          </div>
+
+          <section id="artifacts-card" class="artifacts-card" aria-label="산출물" hidden>
+            <div class="artifacts-heading">
+              <div>
+                <span class="eyebrow">산출물</span>
+                <span id="artifacts-count" class="artifacts-count">0개</span>
+              </div>
+              <span id="artifacts-status" class="artifacts-status">최신 파일 확인 중</span>
+            </div>
+            <div id="artifacts-list" class="artifacts-list"></div>
+          </section>
+
+          <form id="instruction-form" class="instruction-card">
+            <div class="instruction-heading">
+              <div>
+                <label class="eyebrow instruction-label" for="instruction-input">간단 지시</label>
+                <span id="control-summary" class="control-summary">모델 불러오는 중</span>
+              </div>
+              <span id="instruction-status" class="instruction-status">다음 턴에 보낼 내용을 입력하세요.</span>
+            </div>
+            <div class="instruction-row">
+              <input id="instruction-input" type="text" maxlength="1200" autocomplete="off" placeholder="예: 이어서 테스트하고 문제를 고쳐줘" />
+              <button id="instruction-send" type="submit">보내기</button>
+            </div>
+          </form>
+
+          <footer>
+            <span>로컬 세션 감지 · 지시는 선택한 Codex 작업으로 전송</span>
+            <button id="quit-button" type="button">종료</button>
+          </footer>
+        </section>
+      </section>
+    </main>
+    <script src="./app.js"></script>
+  </body>
+</html>

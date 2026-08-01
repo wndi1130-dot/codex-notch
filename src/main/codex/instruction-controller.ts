@@ -1,0 +1,182 @@
+import { EventEmitter } from "node:events";
+import type {
+  InstructionRequest,
+  InstructionResult,
+  InstructionStatus,
+  ModelOption,
+  NotchMode,
+  RateLimitView,
+} from "../../shared/contracts";
+import { AppServerClient, type AppServerTurnStatus } from "./app-server-client";
+import { CodexService, type CodexControlTarget } from "./codex-service";
+
+const ACTIVE_MODES = new Set<NotchMode>(["thinking", "working", "waiting"]);
+const SETTLE_MS = 1_500;
+const MAX_INSTRUCTION_LENGTH = 1_200;
+const MODEL_CACHE_MS = 5 * 60_000;
+
+interface QueuedInstruction {
+  request: InstructionRequest;
+  targetThreadId: string;
+}
+
+export function shouldQueueInstruction(target: CodexControlTarget, now = Date.now()): boolean {
+  return ACTIVE_MODES.has(target.mode) || now - target.updatedAt < SETTLE_MS;
+}
+
+function statusFromTurn(status: AppServerTurnStatus): InstructionStatus {
+  return {
+    threadId: status.threadId,
+    state: status.state,
+    message: status.message,
+    model: status.model,
+    effort: status.effort,
+    updatedAt: Date.now(),
+  };
+}
+
+export class InstructionController extends EventEmitter {
+  readonly #service: CodexService;
+  readonly #client: AppServerClient;
+  readonly #queued = new Map<string, QueuedInstruction>();
+  readonly #dispatching = new Set<string>();
+  #models: ModelOption[] = [];
+  #modelsAt = 0;
+
+  constructor(service: CodexService, client = new AppServerClient()) {
+    super();
+    this.#service = service;
+    this.#client = client;
+    this.#service.on("snapshot", () => void this.#flush());
+    this.#client.on("turn-status", (status: AppServerTurnStatus) => {
+      this.emit("status", statusFromTurn(status));
+    });
+    this.#client.on("rate-limits", (rateLimits: RateLimitView[]) => {
+      this.#service.setLiveRateLimits(rateLimits);
+    });
+    this.#client.startRateLimitTelemetry();
+  }
+
+  async models(force = false): Promise<ModelOption[]> {
+    if (!force && this.#models.length && Date.now() - this.#modelsAt < MODEL_CACHE_MS) {
+      return this.#models;
+    }
+    const models = await this.#client.listModels();
+    if (!models.length) throw new Error("사용 가능한 Codex 모델을 찾지 못했습니다.");
+    this.#models = models;
+    this.#modelsAt = Date.now();
+    return models;
+  }
+
+  async submit(input: InstructionRequest): Promise<InstructionResult> {
+    const text = input.text.trim();
+    if (!text) return { accepted: false, state: "error", message: "지시 내용을 입력하세요." };
+    if (text.length > MAX_INSTRUCTION_LENGTH) {
+      return {
+        accepted: false,
+        state: "error",
+        message: `간단 지시는 ${MAX_INSTRUCTION_LENGTH}자까지 입력할 수 있습니다.`,
+      };
+    }
+
+    const target = this.#service.controlTarget(input.sessionId);
+    if (!target) {
+      return {
+        accepted: false,
+        state: "error",
+        message: "이 세션은 로컬 미리보기 전용이라 지시를 보낼 수 없습니다.",
+      };
+    }
+    if (this.#queued.has(target.threadId) || this.#dispatching.has(target.threadId)) {
+      return {
+        accepted: false,
+        state: "error",
+        message: "이 작업에는 이미 예약되거나 전송 중인 지시가 있습니다.",
+      };
+    }
+
+    const models = await this.models();
+    const model = models.find((entry) => entry.id === input.model);
+    if (!model) return { accepted: false, state: "error", message: "선택한 모델을 사용할 수 없습니다." };
+    if (!model.supportedReasoningEfforts.some((effort) => effort.id === input.effort)) {
+      return { accepted: false, state: "error", message: "선택한 EFFORT를 이 모델에서 사용할 수 없습니다." };
+    }
+    const request = { ...input, text };
+
+    if (shouldQueueInstruction(target)) {
+      this.#queued.set(target.threadId, { request, targetThreadId: target.threadId });
+      const status: InstructionStatus = {
+        threadId: target.threadId,
+        state: "queued",
+        message: "현재 작업이 끝나면 이 모델과 EFFORT로 다음 턴을 시작합니다.",
+        model: request.model,
+        effort: request.effort,
+        updatedAt: Date.now(),
+      };
+      this.emit("status", status);
+      return { accepted: true, state: "queued", message: status.message };
+    }
+
+    void this.#dispatch(target, request);
+    return { accepted: true, state: "starting", message: "Codex에 지시를 전달하는 중입니다." };
+  }
+
+  dispose(): void {
+    this.#queued.clear();
+    this.#client.dispose();
+  }
+
+  async #flush(): Promise<void> {
+    for (const [threadId, queued] of this.#queued) {
+      const target = this.#service.controlTarget(queued.request.sessionId);
+      if (!target || target.threadId !== queued.targetThreadId) {
+        this.#queued.delete(threadId);
+        this.emit("status", {
+          threadId,
+          state: "error",
+          message: "예약한 Codex 작업을 더 이상 찾을 수 없습니다.",
+          model: queued.request.model,
+          effort: queued.request.effort,
+          updatedAt: Date.now(),
+        } satisfies InstructionStatus);
+        continue;
+      }
+      if (shouldQueueInstruction(target)) continue;
+      this.#queued.delete(threadId);
+      void this.#dispatch(target, queued.request);
+    }
+  }
+
+  async #dispatch(target: CodexControlTarget, request: InstructionRequest): Promise<void> {
+    if (this.#dispatching.has(target.threadId)) return;
+    this.#dispatching.add(target.threadId);
+    this.emit("status", {
+      threadId: target.threadId,
+      state: "starting",
+      message: "Codex에 지시를 전달하는 중입니다.",
+      model: request.model,
+      effort: request.effort,
+      updatedAt: Date.now(),
+    } satisfies InstructionStatus);
+    try {
+      await this.#client.startInstruction({
+        threadId: target.threadId,
+        rolloutPath: target.rolloutPath,
+        text: request.text,
+        model: request.model,
+        effort: request.effort,
+      });
+    } catch (error) {
+      this.emit("status", {
+        threadId: target.threadId,
+        state: "error",
+        message: error instanceof Error ? error.message : "Codex 지시 전송에 실패했습니다.",
+        model: request.model,
+        effort: request.effort,
+        updatedAt: Date.now(),
+      } satisfies InstructionStatus);
+    } finally {
+      this.#dispatching.delete(target.threadId);
+    }
+  }
+}

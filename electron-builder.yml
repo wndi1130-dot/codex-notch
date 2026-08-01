@@ -1,0 +1,26 @@
+appId: dev.codexnotch.windows
+productName: Codex Notch
+artifactName: Codex-Notch-${version}-${arch}.${ext}
+asar: true
+files:
+  - dist/src/**/*
+  - package.json
+directories:
+  output: release
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: CodexNotch
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Codex Notch
+  uninstallDisplayName: Codex Notch
+

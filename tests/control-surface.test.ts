@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+
+test("ships an independent sessions arrow and a logo-to-ring activity surface", async () => {
+  const rendererRoot = path.resolve(__dirname, "..", "src", "renderer");
+  const [html, renderer, styles] = await Promise.all([
+    readFile(path.join(rendererRoot, "index.html"), "utf8"),
+    readFile(path.join(rendererRoot, "app.js"), "utf8"),
+    readFile(path.join(rendererRoot, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(html, /id="activity-toggle"[\s\S]*class="brand"[\s\S]*id="status-core"[\s\S]*id="limit-ring"/);
+  assert.match(renderer, /sessionsToggle\.addEventListener\("click", \(event\)[\s\S]*event\.stopPropagation\(\)/);
+  assert.match(renderer, /modelToggle\.addEventListener\("click", \(event\)[\s\S]*event\.stopPropagation\(\)/);
+  assert.match(renderer, /activityToggle\.addEventListener\("click", activateActivitySurface\)/);
+  assert.match(styles, /\.activity-toggle\s*\{[\s\S]*grid-template-columns: 56px minmax\(0, 1fr\) 54px/);
+});
+
+test("pins the notch at top center without a draggable window region", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const [main, styles] = await Promise.all([
+    readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "renderer", "styles.css"), "utf8"),
+  ]);
+
+  assert.match(main, /movable:\s*false/);
+  assert.match(main, /setMovable\(false\)/);
+  assert.match(main, /TOPMOST_LEVEL = "floating"/);
+  assert.match(main, /setBounds\(nextBounds, false\)/);
+  assert.doesNotMatch(main, /window\.on\("blur"[\s\S]{0,120}moveTop/);
+  assert.match(main, /display\.bounds\.x \+ \(display\.bounds\.width - size\.width\) \/ 2/);
+  assert.match(styles, /\.notch-bar\s*\{[\s\S]*-webkit-app-region:\s*no-drag/);
+  assert.doesNotMatch(styles, /\.notch-bar\s*\{[\s\S]{0,220}-webkit-app-region:\s*drag/);
+});
+
+test("limits the folded window hit area to the compact visible handle", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const [main, styles] = await Promise.all([
+    readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "renderer", "styles.css"), "utf8"),
+  ]);
+
+  assert.match(main, /FOLDED_SIZE = \{ width: 56, height: 38 \}/);
+  assert.match(main, /FOLDED_VISIBLE_HEIGHT = 14/);
+  assert.match(main, /window\.setShape\([\s\S]*FOLDED_SIZE\.width[\s\S]*FOLDED_VISIBLE_HEIGHT[\s\S]*:\s*\[\]/);
+  assert.match(styles, /body\.folded \.notch\s*\{[\s\S]*height:\s*14px/);
+  assert.match(styles, /body\.folded \.fold-toggle\s*\{[\s\S]*height:\s*14px/);
+});
+
+test("keeps the collapsed notch width fixed regardless of summary length", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const [main, preload, renderer] = await Promise.all([
+    readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "main", "preload.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "renderer", "app.js"), "utf8"),
+  ]);
+
+  assert.match(main, /COLLAPSED_SIZE = \{ width: 500, height: 90 \}/);
+  assert.match(main, /return expanded \? EXPANDED_SIZE : COLLAPSED_SIZE/);
+  assert.doesNotMatch(main, /contentWidth|set-content-width|MAX_CONTENT_WIDTH/);
+  assert.doesNotMatch(preload, /fitContentWidth|set-content-width/);
+  assert.doesNotMatch(renderer, /fitContentWidth|requestedContentWidth|MAX_CONTENT_WIDTH/);
+  assert.match(renderer, /availableStatusWidth = Math\.max\(1, currentStatusWidth - 16\)/);
+});
+
+test("ships live model, EFFORT, and simple-instruction controls", async () => {
+  const rendererRoot = path.resolve(__dirname, "..", "src", "renderer");
+  const [html, renderer] = await Promise.all([
+    readFile(path.join(rendererRoot, "index.html"), "utf8"),
+    readFile(path.join(rendererRoot, "app.js"), "utf8"),
+  ]);
+
+  assert.match(html, /id="model-toggle"/);
+  assert.match(html, /id="current-model"/);
+  assert.match(html, /id="effort-value"/);
+  assert.match(html, /id="instruction-form"/);
+  assert.match(html, /<label class="eyebrow instruction-label" for="instruction-input">간단 지시<\/label>/);
+  assert.match(renderer, /codexNotch\.getModels\(force\)/);
+  assert.match(renderer, /MODEL_REFRESH_MS = 60_000/);
+  assert.match(renderer, /setInterval\(\(\) => void refreshModels\(true\), MODEL_REFRESH_MS\)/);
+  assert.match(renderer, /currentModelLabel\(displaySession\)/);
+  assert.match(renderer, /return snapshot\.rateLimits\.find\(isWeeklyRate\) \?\? null/);
+  assert.match(renderer, /"주간 활동량"/);
+  assert.match(renderer, /codexNotch\.sendInstruction\(/);
+  assert.match(renderer, /instructionInput\.disabled = false/);
+  assert.match(renderer, /instructionForm\.addEventListener\("click"[\s\S]*instructionInput\.focus/);
+  assert.match(renderer, /elements\.instructionSend\.disabled = unavailable \|\| busy \|\| !elements\.instructionInput\.value\.trim\(\)/);
+  assert.match(renderer, /진행 중이면 완료 후 같은 Codex 작업의 다음 턴으로 예약됩니다/);
+  assert.match(renderer, /선택한 Codex 작업의 다음 턴으로 바로 전송됩니다/);
+  assert.match(renderer, /\? "계속하기"/);
+});
+
+test("ships an artifact surface with safe open and reveal IPC", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const [html, renderer, preload, main] = await Promise.all([
+    readFile(path.join(projectRoot, "src", "renderer", "index.html"), "utf8"),
+    readFile(path.join(projectRoot, "src", "renderer", "app.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "main", "preload.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8"),
+  ]);
+
+  assert.match(html, /id="artifacts-card"[\s\S]*id="artifacts-count"[\s\S]*id="artifacts-status"[\s\S]*id="artifacts-list"/);
+  assert.match(renderer, /function renderArtifacts\([\s\S]*classList\.toggle\("has-artifacts", hasArtifacts\)/);
+  assert.match(renderer, /renderArtifacts\(subtaskOnlyView \? \[\] : snapshot\.artifacts, "artifact-history"\)/);
+  assert.match(renderer, /codexNotch\.openArtifact\(artifact\.path\)/);
+  assert.match(renderer, /codexNotch\.revealArtifact\(artifact\.path\)/);
+  assert.match(preload, /"notch:open-artifact"/);
+  assert.match(preload, /"notch:reveal-artifact"/);
+  assert.match(main, /codexService\.artifact\(filePath\)[\s\S]*shell\.openPath\(artifact\.path\)/);
+  assert.match(main, /codexService\.artifact\(filePath\)[\s\S]*shell\.showItemInFolder\(artifact\.path\)/);
+});
+
+test("groups compact read-only subtasks beneath their main task", async () => {
+  const rendererRoot = path.resolve(__dirname, "..", "src", "renderer");
+  const [html, renderer, styles] = await Promise.all([
+    readFile(path.join(rendererRoot, "index.html"), "utf8"),
+    readFile(path.join(rendererRoot, "app.js"), "utf8"),
+    readFile(path.join(rendererRoot, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(html, /<span class="eyebrow">작업 구조<\/span>[\s\S]*<h2>본작업<\/h2>/);
+  assert.match(renderer, /function createSubtaskRow\([\s\S]*dataset\.detailControls = "false"/);
+  assert.match(renderer, /function groupedSessions\([\s\S]*createSessionGroup\(group\.root, group\.children\)/);
+  assert.match(renderer, /setHidden\(elements\.modelToggle, subtaskOnlyView\)/);
+  assert.match(renderer, /setHidden\(elements\.activityGrid, subtaskOnlyView\)/);
+  assert.match(renderer, /setHidden\(elements\.instructionForm, subtaskOnlyView\)/);
+  assert.match(styles, /\.subtask-row\s*\{[\s\S]*height:\s*25px/);
+  assert.match(styles, /\.subtask-summary\s*\{[\s\S]*text-overflow:\s*ellipsis/);
+});
+
+test("keeps real session names in main rows and fits the stats card", async () => {
+  const rendererRoot = path.resolve(__dirname, "..", "src", "renderer");
+  const [renderer, styles] = await Promise.all([
+    readFile(path.join(rendererRoot, "app.js"), "utf8"),
+    readFile(path.join(rendererRoot, "styles.css"), "utf8"),
+  ]);
+
+  assert.match(renderer, /title\.textContent = cleanDisplayText\(session\.title\) \|\| session\.cwdLabel/);
+  assert.match(renderer, /const phaseLabel = children\.length[\s\S]*하위 작업:[\s\S]*phase\.textContent =/);
+  assert.match(styles, /\.activity-grid\s*\{[\s\S]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(styles, /\.stats-card \.rate-item\s*\{[\s\S]*grid-template-columns:\s*auto minmax\(0, 1fr\)/);
+});

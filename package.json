@@ -1,0 +1,25 @@
+{
+  "name": "codex-notch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A privacy-first Windows notch for Codex sessions, limits, progress, and attention requests.",
+  "main": "dist/src/main/main.js",
+  "scripts": {
+    "clean": "node scripts/clean.mjs",
+    "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-static.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "dev": "npm run build && electron . --dev",
+    "start": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-detached.ps1 -WithCodex",
+    "start:foreground": "electron . --with-codex",
+    "pack": "npm run build && electron-builder --dir --win",
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "probe:app-server": "node scripts/probe-app-server.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "43.2.0",
+    "electron-builder": "26.15.3",
+    "typescript": "7.0.2"
+  }
+}

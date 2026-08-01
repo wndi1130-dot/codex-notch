@@ -1,0 +1,719 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>Claude Notch — 디자인 컨셉 보드</title>
+<style>
+/* ============ 페이지 크롬 ============ */
+:root{
+  --ink:#F0EEE6; --ink-dim:rgba(240,238,230,.52); --ink-faint:rgba(240,238,230,.30);
+  --bg:#141311; --bg2:#1C1B18; --card:#211F1C; --line:rgba(240,238,230,.09);
+  --clay:#D97757; --kraft:#D4A27F; --manilla:#EBDBBC; --sage:#8AA678; --amber:#E0A33E; --brick:#C4564A;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.65 "Pretendard","Malgun Gothic","Segoe UI",system-ui,sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:56px 40px 100px}
+h1{font-size:30px;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+.lede{color:var(--ink-dim);font-size:15px;margin:0 0 8px;max-width:70ch}
+.meta{color:var(--ink-faint);font-size:12px;margin:0 0 52px}
+h2{font-size:19px;letter-spacing:-.01em;margin:0 0 4px;font-weight:640;display:flex;align-items:baseline;gap:12px}
+h2 .num{font-size:11px;color:var(--clay);letter-spacing:.14em;font-weight:700;font-variant-numeric:tabular-nums}
+h3{font-size:14px;margin:26px 0 10px;font-weight:640;color:var(--manilla)}
+section{margin:0 0 64px;padding-top:30px;border-top:1px solid var(--line)}
+section:first-of-type{border-top:none}
+p{margin:0 0 12px;color:var(--ink-dim);max-width:78ch}
+p strong,li strong{color:var(--ink);font-weight:620}
+ul{margin:0 0 14px;padding-left:18px;color:var(--ink-dim)}li{margin:4px 0}
+code{font:12px/1.5 "JetBrains Mono",Consolas,monospace;color:var(--kraft);
+  background:rgba(217,119,87,.10);padding:1px 5px;border-radius:4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin:14px 0}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0 6px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--ink-faint);font-weight:600;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+td.k{color:var(--ink);font-weight:560;white-space:nowrap}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:640;white-space:nowrap}
+.keep{background:rgba(138,166,120,.16);color:#A8C495}
+.cut{background:rgba(196,86,74,.16);color:#E08C82}
+.move{background:rgba(224,163,62,.16);color:#EDBE72}
+.new{background:rgba(217,119,87,.18);color:#EFA184}
+.swatch{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:12px}
+.chip{width:34px;height:34px;border-radius:9px;flex:none;border:1px solid rgba(255,255,255,.10)}
+.mono{font:11px/1.4 Consolas,monospace;color:var(--ink-faint)}
+.stagebg{background:
+   repeating-linear-gradient(45deg,#0d0d0e 0 8px,#111112 8px 16px);
+  border-radius:14px;padding:34px 24px;display:flex;flex-direction:column;
+  align-items:center;gap:10px;border:1px solid var(--line)}
+.cap{font-size:11px;color:var(--ink-faint);letter-spacing:.04em}
+.btnrow{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px}
+button{background:#2A2724;color:var(--ink);border:1px solid var(--line);border-radius:8px;
+  padding:6px 13px;font-size:12px;cursor:pointer;font-family:inherit}
+button.on{background:var(--clay);color:#1a0d07;border-color:transparent;font-weight:640}
+.note{border-left:2px solid var(--clay);padding:2px 0 2px 14px;margin:14px 0;color:var(--ink-dim);font-size:13px}
+
+/* ============ 물게이지 (공용) ============ */
+.aq{display:block;overflow:visible}
+@keyframes drift1{to{transform:translateX(-64px)}}
+@keyframes drift2{to{transform:translateX(64px)}}
+@keyframes tilt{0%,100%{transform:rotate(-1.5deg)}50%{transform:rotate(1.5deg)}}
+@keyframes bob{0%,100%{transform:translateY(.7px)}50%{transform:translateY(-.7px)}}
+@keyframes rise{0%{transform:translateY(0);opacity:0}14%{opacity:.75}100%{transform:translateY(-28px);opacity:0}}
+.w1{animation:drift1 3.1s linear infinite}
+.w2{animation:drift2 4.7s linear infinite}
+.tiltG{animation:tilt 2.6s ease-in-out infinite;transform-origin:32px 32px}
+.bobG{animation:bob 1.9s ease-in-out infinite}
+.bub{animation:rise 3.4s linear infinite}
+.calm .w1{animation-duration:9s}.calm .w2{animation-duration:13s}
+.calm .tiltG,.calm .bobG{animation:none}
+
+/* ============ 현재(A) 게이지 재현 ============ */
+.old-ring{--lv:63%;position:relative;display:grid;width:54px;height:54px;place-items:center;border-radius:50%;
+  background:rgba(93,230,193,.07);box-shadow:0 0 14px rgba(93,230,193,.11)}
+.old-ring::before{position:absolute;inset:0;border-radius:inherit;content:"";opacity:.82;
+  background:conic-gradient(from -90deg,#5de6c1 0 var(--lv),rgba(93,230,193,.1) var(--lv) 100%)}
+.old-inner{position:relative;z-index:1;display:grid;width:40px;height:40px;place-items:center;
+  overflow:hidden;border-radius:50%;background:#030303}
+.old-liquid{position:absolute;z-index:0;right:-6%;bottom:-4px;left:-6%;height:calc(var(--lv) + 4px);
+  background:linear-gradient(180deg,rgba(93,230,193,.94),rgba(93,230,193,.76) 48%,rgba(93,230,193,.58));
+  box-shadow:inset 0 7px 11px rgba(255,255,255,.08),0 -2px 8px rgba(93,230,193,.34);
+  transform-origin:50% 100%;animation:oldslosh 1600ms ease-in-out infinite}
+.old-liquid::before{position:absolute;left:50%;top:-3px;width:112%;height:7px;border-radius:50%;
+  background:rgba(93,230,193,.94);content:"";transform:translateX(-50%)}
+.old-hand{position:absolute;z-index:2;bottom:50%;left:50%;width:3px;height:12px;border-radius:999px;
+  background:#5de6c1;transform:translateX(-50%);transform-origin:50% 100%;animation:handspin 900ms linear infinite}
+@keyframes handspin{to{transform:translateX(-50%) rotate(360deg)}}
+@keyframes oldslosh{0%,100%{transform:translate3d(0,0,0) rotate(0)}18%{transform:translate3d(-1.8px,1.1px,0) rotate(-3deg) scaleY(1.035)}
+ 43%{transform:translate3d(1.8px,-1.1px,0) rotate(3deg) scaleY(.975)}68%{transform:translate3d(-1.8px,1.1px,0) rotate(-3deg)}}
+.z3{zoom:3}
+
+/* ============ 노치 목업 공용 ============ */
+.notch{border-radius:0 0 30px 30px;overflow:hidden;position:relative;
+  box-shadow:0 22px 60px rgba(0,0,0,.6)}
+.nbar{position:relative;display:grid;grid-template-columns:38px 1fr auto;align-items:center;gap:14px;padding:0 20px 0 14px;height:90px}
+.progline{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(var(--s-rgb),.12)}
+.progline i{display:block;height:100%;background:var(--s);border-radius:0 2px 2px 0;
+  box-shadow:0 0 10px rgba(var(--s-rgb),.55)}
+.nbrand{display:flex;align-items:center;gap:0;justify-content:center}
+.ncore{min-width:0}
+.nphase{font-size:13px;font-weight:640;letter-spacing:-.01em;display:flex;align-items:center;gap:7px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nline{display:flex;align-items:baseline;gap:9px;font-size:12px;margin-top:3px}
+.nline b{font-size:16px;font-weight:660;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.ndetail{font-size:12px;opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sesstoggle{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;opacity:.5}
+
+/* Claude 스킨 */
+.skin-claude{--s:#D97757;--s-rgb:217,119,87;--base:#1C1B18;--panel:#242220;--txt:#F0EEE6;
+  --dim:rgba(240,238,230,.50);--ln:rgba(240,238,230,.085)}
+/* Codex 스킨 */
+.skin-codex{--s:#64a8ff;--s-rgb:100,168,255;--base:#030303;--panel:#101012;--txt:#f5f5f7;
+  --dim:rgba(235,235,245,.46);--ln:rgba(255,255,255,.085)}
+.notch{background:var(--base);color:var(--txt)}
+.notch .nphase{color:var(--s)}
+.notch .ndetail{color:var(--dim)}
+.notch .sesstoggle{color:var(--dim)}
+
+/* 드로어 */
+.ndraw{border-top:1px solid var(--ln);padding:18px 20px 16px;display:flex;flex-direction:column;gap:12px}
+.pcard{background:var(--panel);border:1px solid var(--ln);border-radius:13px;padding:13px 15px}
+.eyebrow{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--s);font-weight:700}
+.big{font-size:15px;font-weight:600;margin-top:5px;letter-spacing:-.01em}
+
+/* 타임라인 */
+.tl{display:flex;align-items:flex-start;gap:0;margin-top:12px}
+.tl .node{flex:1;position:relative;text-align:center;font-size:10.5px;color:var(--dim)}
+.tl .node::before{content:"";position:absolute;top:5px;left:-50%;width:100%;height:2px;
+  background:var(--ln)}
+.tl .node:first-child::before{display:none}
+.tl .dot{display:block;width:12px;height:12px;border-radius:50%;background:#3A3733;margin:0 auto 7px;position:relative;z-index:1;
+  border:2px solid var(--panel)}
+.tl .node .lb{display:block;position:relative;z-index:1}
+.tl .node.done .dot{background:var(--s);opacity:.55}
+.tl .node.done::before{background:rgba(var(--s-rgb),.5)}
+.tl .node.now .dot{background:var(--s);box-shadow:0 0 0 4px rgba(var(--s-rgb),.18)}
+.tl .node.now::before{background:rgba(var(--s-rgb),.5)}
+.tl .node.now{color:var(--txt);font-weight:640}
+.tl .t{display:block;font-size:9.5px;opacity:.55;margin-top:2px;font-variant-numeric:tabular-nums}
+
+/* 서브에이전트 편성표 */
+.agrow{display:grid;grid-template-columns:15px 1fr 40px;align-items:center;gap:9px;margin:8px 0;font-size:11.5px}
+.adot{width:7px;height:7px;border-radius:50%;justify-self:center}
+.abar{height:19px;border-radius:5px;background:rgba(var(--s-rgb),.10);position:relative;overflow:hidden;display:flex;align-items:center;padding:0 8px}
+.afill{position:absolute;inset:0 auto 0 0;background:rgba(var(--s-rgb),.30)}
+.aname{position:relative;z-index:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.atok{text-align:right;font-variant-numeric:tabular-nums;color:var(--dim);font-size:10.5px}
+.amodel{position:relative;z-index:1;margin-left:auto;font-size:9px;letter-spacing:.06em;
+  color:var(--dim);border:1px solid var(--ln);border-radius:4px;padding:1px 5px;flex:none}
+.abar{gap:8px}
+.ast{grid-column:2/3;font-size:9.5px;color:var(--dim);margin:-4px 0 6px 24px;opacity:.8}
+
+.krow{display:flex;justify-content:space-between;font-size:11.5px;margin:5px 0;color:var(--dim)}
+.krow b{color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+.meter{height:4px;border-radius:999px;background:rgba(var(--s-rgb),.14);overflow:hidden;margin:3px 0 9px}
+.meter i{display:block;height:100%;background:var(--s);border-radius:999px}
+
+.inst{display:flex;gap:8px;align-items:center}
+.inst input{flex:1;background:rgba(0,0,0,.28);border:1px solid var(--ln);border-radius:9px;
+  padding:9px 12px;color:var(--txt);font:12px inherit;font-family:inherit}
+.inst input::placeholder{color:rgba(240,238,230,.28)}
+.inst .send{background:rgba(var(--s-rgb),.16);color:var(--s);border:none;border-radius:9px;padding:9px 16px;font-size:12px;font-weight:620}
+
+/* 통합 파드 */
+.pods{display:flex;align-items:center;gap:8px}
+.pod{display:flex;align-items:center;gap:7px;padding:5px 10px 5px 6px;border-radius:999px;
+  background:rgba(255,255,255,.045);border:1px solid transparent;cursor:pointer}
+.pod.active{background:rgba(var(--s-rgb),.14);border-color:rgba(var(--s-rgb),.32)}
+.pod .pdot{width:6px;height:6px;border-radius:50%}
+.pod .plab{font-size:10.5px;font-weight:620;letter-spacing:.02em}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Claude Notch — 디자인 컨셉 보드</h1>
+<p class="lede">코덱스 노치의 물 게이지를 실제 액체로 수리하고, 그 위에 <b>클로드 코드 노치</b>를 얹어 하나의 통합 노치로 만드는 설계안입니다. 승인 후 제작·패치에 들어갑니다.</p>
+<p class="meta">기준 코드 <code>codex-notch/</code> · 접힘 500×90 · 펼침 790×470 · Electron 43 · 프레임리스 투명 창</p>
+
+<!-- ================= 1 ================= -->
+<section>
+<h2><span class="num">01</span> 물 게이지 — 왜 시계처럼 보였나</h2>
+<p>현재 게이지가 물로 안 읽히는 이유는 취향 문제가 아니라 <strong>구조가 물이 아니기 때문</strong>입니다. 코드를 열어보니 세 가지가 겹쳐 있습니다.</p>
+<ul>
+<li><strong>진짜 시계바늘이 있습니다.</strong> <code>.ring-hand</code> 는 3×12px 막대를 <code>rotate(360deg)</code> 로 900ms마다 무한 회전시킵니다. 물 위에 초침이 돌고 있으니 시계로 보이는 게 당연합니다. <span class="mono">styles.css:802-829</span></li>
+<li><strong>수면이 직선입니다.</strong> 물 본체는 그냥 <code>div</code> 사각형이고, 수면은 <code>::before</code> 로 붙인 <b>납작한 타원 뚜껑</b> 하나입니다. 파형이 없습니다. <span class="mono">styles.css:729-777</span></li>
+<li><strong>물이 강체(rigid body)로 움직입니다.</strong> 찰랑임을 물덩어리 전체의 <code>translate + rotate + scaleY</code> 로 냈습니다. 액체가 아니라 <b>젤리 블록이 흔들리는</b> 모션입니다. <span class="mono">styles.css:1780-1826</span></li>
+</ul>
+
+<h3>수리안 — SVG 2중 사인파 (권장)</h3>
+<p>원형 클립 안에 <b>서로 반대로 흐르는 사인파 두 겹</b>을 넣고, 그 위에 수면 하이라이트·유리 광택·기포를 얹습니다. 파형 path는 미리 3파장 길이로 그려두고 <code>translateX</code> 로만 무한 스크롤 → <b>합성기(GPU) 전용 작업이라 메인 스레드를 쓰지 않습니다.</b> 항상 떠 있는 노치에 중요한 조건입니다.</p>
+<div class="note"><b>같이 잡아야 할 진짜 유휴 비용.</b> 교차검증에서 나왔습니다 — 지금은 아무 일이 없어도 <code>codex-service.ts:371</code>이 <b>매초 무조건 스냅샷을 emit</b> 하고, 그때마다 렌더러가 <code>requestAnimationFrame → render()</code> 를 돕니다. 물결을 아무리 싸게 만들어도 이게 남으면 유휴 CPU는 안 떨어집니다. <b>스냅샷 해시가 바뀔 때만 emit</b> 하도록 게이트를 겁니다.</div>
+<div class="btnrow">
+  <button data-c="#5de6c1" class="on">여유 (청록)</button>
+  <button data-c="#E0A33E">주의 (호박)</button>
+  <button data-c="#C4564A">소진 (벽돌)</button>
+  <button data-c="#D97757">클로드 클레이</button>
+  <button id="calm">유휴(차분) 모드</button>
+  <button id="anim">수위 자동 하강 ▶</button>
+</div>
+<div class="grid2">
+  <div class="stagebg">
+    <div class="z3"><div class="old-ring" id="oldring"><div class="old-inner">
+      <span class="old-liquid" id="oldliq"></span><span class="old-hand"></span></div></div></div>
+    <div class="cap">A · 현재 구현 (3배 확대) — 초침 + 젤리 블록</div>
+  </div>
+  <div class="stagebg">
+    <div class="z3" id="newwrap"></div>
+    <div class="cap">B · 제안 (3배 확대) — 실제 액면 + 유리컵</div>
+  </div>
+</div>
+<div class="stagebg" style="margin-top:14px">
+  <div style="display:flex;gap:44px;align-items:center">
+    <div style="text-align:center"><div class="old-ring" style="--lv:63%"><div class="old-inner">
+      <span class="old-liquid"></span><span class="old-hand"></span></div></div>
+      <div class="cap" style="margin-top:8px">A · 실물 크기</div></div>
+    <div style="text-align:center"><div id="newreal"></div><div class="cap" style="margin-top:8px">B · 실물 크기</div></div>
+  </div>
+</div>
+<div class="note">
+<b>사용량 방향도 함께 고칩니다.</b> 지금은 링과 물이 <b>둘 다 "남은 %"</b>를 그려 정보가 중복됩니다. 제안: <b>물 = 남은 한도(줄어든다)</b>, <b>바깥 링 = 현재 세션 진행도</b>로 역할을 분리합니다. 한도가 20% 밑으로 내려가면 물빛이 호박→벽돌로 바뀌고 수면 진폭이 커집니다.
+</div>
+<table>
+<tr><th>항목</th><th>현재</th><th>제안</th></tr>
+<tr><td class="k">수면</td><td>납작한 타원 1개, 고정</td><td>사인파 2겹(진폭 1.9/1.25px, 주기 3.1s/4.7s 역방향)</td></tr>
+<tr><td class="k">찰랑임</td><td>물덩어리 전체 회전·이동</td><td>파형 위상 이동 + 미세 틸트 ±1.5° + 상하 0.7px</td></tr>
+<tr><td class="k">시계바늘</td><td>900ms 무한 회전</td><td><b>삭제</b> — 진행 표시는 바깥 링이 담당</td></tr>
+<tr><td class="k">깊이감</td><td>세로 그라디언트만</td><td>유리 굴절 + 좌상단 림 하이라이트 + 기포 4개(작업 중에만)</td></tr>
+<tr><td class="k">유휴 시</td><td>계속 흔들림</td><td>파형 주기 3배 연장·틸트 정지 (배터리·CPU 절약)</td></tr>
+<tr><td class="k">수위 전환</td><td>height 760ms</td><td>사인파 y 오프셋 900ms <code>cubic-bezier(.22,1,.36,1)</code> + 착지 시 1회 출렁</td></tr>
+</table>
+</section>
+
+<!-- ================= 2 ================= -->
+<section>
+<h2><span class="num">02</span> 클로드 노치 — 디자인 컨셉 「Clay」</h2>
+<p>코덱스 노치는 <b>순흑(#030303) + 형광 청록/파랑</b>입니다. OpenAI의 흑백 아이덴티티에는 맞지만 클로드에는 안 맞습니다. 클로드의 정체성은 <b>따뜻한 종이와 점토</b>입니다. 그래서 같은 검정이되 <b>차가운 검정이 아니라 따뜻한 흑연</b>을 씁니다.</p>
+
+<div class="grid2">
+<div class="card">
+<h3 style="margin-top:0">기반색</h3>
+<div class="swatch"><span class="chip" style="background:#1C1B18"></span><span><b>Warm Graphite</b> <code>#1C1B18</code><br><span class="mono">노치 베이스 — 코덱스 #030303 대비 따뜻하고 한 단계 밝다</span></span></div>
+<div class="swatch"><span class="chip" style="background:#242220"></span><span><b>Panel</b> <code>#242220</code><br><span class="mono">카드 면</span></span></div>
+<div class="swatch"><span class="chip" style="background:#F0EEE6"></span><span><b>Ivory</b> <code>#F0EEE6</code><br><span class="mono">본문 텍스트 — 순백 대신 종이색</span></span></div>
+<div class="swatch"><span class="chip" style="background:#EBDBBC"></span><span><b>Manilla</b> <code>#EBDBBC</code><br><span class="mono">보조 강조</span></span></div>
+</div>
+<div class="card">
+<h3 style="margin-top:0">상태색 — 진행에 따라 노치 전체가 물든다</h3>
+<div class="swatch"><span class="chip" style="background:#8A857B"></span><span><b>대기</b> <code>#8A857B</code> <span class="mono">Warm Gray</span></span></div>
+<div class="swatch"><span class="chip" style="background:#D4A27F"></span><span><b>사고 중</b> <code>#D4A27F</code> <span class="mono">Kraft</span></span></div>
+<div class="swatch"><span class="chip" style="background:#D97757"></span><span><b>작업 중</b> <code>#D97757</code> <span class="mono">Clay — 클로드 시그니처</span></span></div>
+<div class="swatch"><span class="chip" style="background:#E0A33E"></span><span><b>응답 대기</b> <code>#E0A33E</code> <span class="mono">Amber (승인 요청)</span></span></div>
+<div class="swatch"><span class="chip" style="background:#8AA678"></span><span><b>완료</b> <code>#8AA678</code> <span class="mono">Sage — 코덱스의 형광초록과 구분</span></span></div>
+<div class="swatch"><span class="chip" style="background:#C4564A"></span><span><b>오류</b> <code>#C4564A</code> <span class="mono">Brick</span></span></div>
+</div>
+</div>
+
+<h3>형태 규칙 — "같은 기능, 다른 몸"</h3>
+<table>
+<tr><th></th><th>코덱스 노치</th><th>클로드 노치</th></tr>
+<tr><td class="k">기반</td><td>순흑 + 형광</td><td>따뜻한 흑연 + 점토</td></tr>
+<tr><td class="k">모서리</td><td>30px 하단 라운드</td><td>동일 (같은 하드웨어처럼 보여야 함)</td></tr>
+<tr><td class="k">게이지</td><td>원형 물컵</td><td><b>선버스트 게이지</b> — 로고 자체가 게이지</td></tr>
+<tr><td class="k">드로어 골격</td><td>좌우 2단 (세션 / 활동)</td><td><b>3단 가로 리듬</b> (타임라인 / 편성·한도 / 지시)</td></tr>
+<tr><td class="k">진행 표현</td><td>계획 체크리스트</td><td><b>작업 타임라인</b> — 언제 어디까지 갔는지 시간축</td></tr>
+<tr><td class="k">고유 패널</td><td>변경 diff</td><td><b>서브에이전트 편성표</b></td></tr>
+</table>
+<div class="note"><b>선버스트 게이지</b>: 앤트로픽 마크의 광선 11개가 그대로 눈금이 됩니다. 한도를 쓸수록 광선이 바깥부터 꺼지고, 작업 중에는 중심이 맥동합니다. 로고와 게이지와 클릭 타깃이 하나 — 노치처럼 좁은 면적에서 가장 경제적입니다.</p></div>
+</section>
+
+<!-- ================= 3 ================= -->
+<section>
+<h2><span class="num">03</span> 클로드 노치 — 접힘 / 펼침</h2>
+<p class="cap" style="margin-bottom:14px">아래는 실물 크기 목업입니다 (500×90 / 790×470).</p>
+
+<div class="stagebg" style="align-items:flex-start;padding:30px">
+  <div class="cap" style="align-self:center;margin-bottom:6px">접힘 — 작업 중 (Clay)</div>
+  <div class="notch skin-claude" style="width:500px;margin:0 auto" id="cbar"></div>
+</div>
+
+<div class="stagebg" style="align-items:flex-start;padding:30px;margin-top:16px">
+  <div class="cap" style="align-self:center;margin-bottom:6px">펼침 — 서브에이전트 3기 파견 중</div>
+  <div class="notch skin-claude" style="width:790px;margin:0 auto" id="cfull"></div>
+</div>
+
+<h3>읽는 순서(시선 체크포인트)를 이렇게 세웠습니다</h3>
+<table>
+<tr><th>#</th><th>위치</th><th>0.5초 안에 답해야 하는 질문</th></tr>
+<tr><td class="k">1</td><td>좌상단 로고 색</td><td>지금 <b>누가</b> 일하나 (클로드/코덱스) · <b>어떤 상태</b>인가 (색)</td></tr>
+<tr><td class="k">2</td><td>헤드라인</td><td>지금 <b>무엇을</b> 하나</td></tr>
+<tr><td class="k">3</td><td>경과 시간</td><td><b>얼마나</b> 됐나 — 멈춘 건 아닌가</td></tr>
+<tr><td class="k">4</td><td>우상단 게이지</td><td>한도가 <b>얼마나 남았나</b></td></tr>
+<tr><td class="k">5</td><td>타임라인 (펼침)</td><td><b>어디까지</b> 왔나 · 다음은 뭔가</td></tr>
+<tr><td class="k">6</td><td>편성표 (펼침)</td><td>서브에이전트를 <b>몇 기 · 어디에</b> 쓰고 있나</td></tr>
+<tr><td class="k">7</td><td>입력줄 (펼침)</td><td>지금 <b>끼어들</b> 수 있나</td></tr>
+</table>
+<p>접힘 상태는 1–4만 답합니다. 그 이상은 노치가 아니라 대시보드입니다.</p>
+</section>
+
+<!-- ================= 4 ================= -->
+<section>
+<h2><span class="num">04</span> 통합 노치 — 3가지 상태</h2>
+<p>노치는 <b>하나의 창</b>입니다. 어떤 에이전트가 살아있느냐에 따라 껍질이 바뀝니다.</p>
+
+<div class="stagebg" style="align-items:flex-start;padding:30px;gap:22px">
+  <div style="align-self:center" class="cap">① 클로드만 켜짐 — 클로드 스킨 단독</div>
+  <div class="notch skin-claude" style="width:500px;margin:0 auto" id="u1"></div>
+  <div style="align-self:center" class="cap">② 코덱스만 켜짐 — 코덱스 스킨 단독</div>
+  <div class="notch skin-codex" style="width:500px;margin:0 auto" id="u2"></div>
+  <div style="align-self:center" class="cap">③ 둘 다 켜짐 — 파드 2개, 포커스한 쪽 스킨</div>
+  <div class="notch skin-claude" style="width:500px;margin:0 auto" id="u3"></div>
+  <div style="align-self:center" class="cap">③' 코덱스 파드를 클릭하면 — 스킨 통째로 전환 (220ms 크로스페이드)</div>
+  <div class="notch skin-codex" style="width:500px;margin:0 auto" id="u4"></div>
+</div>
+
+<h3>왜 반반 분할이 아니라 「포커스 전환」인가</h3>
+<ul>
+<li>좌우 반반으로 나누면 <b>500px 안에서 각자 250px</b> — 헤드라인이 잘려서 둘 다 못 읽습니다.</li>
+<li>두 브랜드 색이 한 바에 공존하면 <b>상태색 신호가 죽습니다.</b> 지금 빨간 게 누구 건지 헷갈립니다.</li>
+<li>포커스 방식은 <b>비포커스 쪽도 파드의 점 하나로 항상 보입니다.</b> 그쪽이 승인 요청을 띄우면 파드가 호박색으로 맥동하고, 그때만 자동으로 포커스를 넘길지 물어봅니다.</li>
+</ul>
+<table>
+<tr><th>동작</th><th>결과</th></tr>
+<tr><td class="k">앤트로픽 로고 클릭</td><td>클로드 스킨으로 전환 + 드로어에 클로드 작업 표시</td></tr>
+<tr><td class="k">OAI 로고 클릭</td><td>코덱스 스킨으로 전환 + 드로어에 코덱스 작업 표시</td></tr>
+<tr><td class="k">로고 더블클릭</td><td>해당 앱 창을 앞으로 (deep link)</td></tr>
+<tr><td class="k">비포커스 쪽 승인 요청</td><td>파드 호박색 맥동 + 1회 알림. 클릭해야 전환 (강제 전환 안 함)</td></tr>
+<tr><td class="k">한쪽만 켜짐</td><td>파드 UI 자체를 숨김 — 단독 모드에서는 군더더기</td></tr>
+</table>
+</section>
+
+<!-- ================= 5 ================= -->
+<section>
+<h2><span class="num">05</span> 기능 취사선택</h2>
+<p id="featnote">서브에이전트가 <code>src/</code> 20파일 · <code>tests/</code> 15파일 · <code>scripts/</code> 16파일을 전수 조사해 <b>기능 48개</b>를 뽑고, "화면 최상단 500×90 창에서 흘깃 보고 얻어야 할 정보인가" 기준으로 판정했습니다. 기존 테스트는 실행해 <b>46/46 통과</b>를 직접 확인했습니다.</p>
+
+<h3>살린다 — 노치의 본체</h3>
+<table>
+<tr><th>기능</th><th>판정</th><th>근거</th></tr>
+<tr><td class="k">자가복구 창 가드 1.5초</td><td><span class="tag keep">필수</span></td><td>노치가 다른 창 뒤로 숨으면 제품이 0이 된다. <code>smoke-window-guard.ps1</code>이 Win32로 topmost를 벗겨도 복구됨을 실측</td></tr>
+<tr><td class="k">접기 14px + setShape</td><td><span class="tag keep">필수</span></td><td>상시 창은 반드시 치울 수 있어야 함. 투명 영역이 클릭을 훔치지 않게 히트영역까지 잘랐다</td></tr>
+<tr><td class="k">상태 요약 + 활성 세션만 필터</td><td><span class="tag keep">필수</span></td><td>노치의 존재 이유. 완료·유휴를 걸러 최대 8개로 자른 판단이 폼팩터에 정확히 맞다</td></tr>
+<tr><td class="k">응답 필요(attention) 신호 + 토스트</td><td><span class="tag keep">필수</span></td><td>유일한 킬러 기능 — 앱을 열어야만 알 수 있던 정보. <b>단 7종 → 질문·승인·권한 3종으로 축약</b></td></tr>
+<tr><td class="k">딥링크로 해당 스레드 열기</td><td><span class="tag keep">필수</span></td><td>신호의 유일한 출구. 신호만 주고 이동을 못 시키면 신호가 무의미</td></tr>
+<tr><td class="k">한도 잔량</td><td><span class="tag keep">필수</span></td><td>숫자 하나 = 노치에 가장 잘 맞는 정보 형태</td></tr>
+<tr><td class="k">간단 지시 전송</td><td><span class="tag keep">필수</span></td><td>서브에이전트는 "과함(앱 코드의 1/4)"으로 판정했으나 <b>사용자 요구사항</b>이므로 유지. 대신 입력 상한 1200→300자, 피커는 드로어로</td></tr>
+<tr><td class="k">실제 세션 제목</td><td><span class="tag keep">유지</span></td><td>UUID 대신 작업명이 뜨는 것이 세션 목록의 존재 이유를 만든다</td></tr>
+<tr><td class="k">산출물 열기 / 위치 열기</td><td><span class="tag move">축소</span></td><td>전역 200개 원장 → <b>현재 세션 최근 5개</b>. 렌더러가 sessionId 자리에 상수를 넘기는 버그도 동시 수정</td></tr>
+</table>
+
+<h3>치운다 — 정보량 0이거나 죽은 것</h3>
+<table>
+<tr><th>기능</th><th>판정</th><th>근거</th></tr>
+<tr><td class="k">액체 4종 파형 랜덤 + 세션수 비례 진폭·주기</td><td><span class="tag cut">삭제</span></td><td>정보량 0. "활성 세션 3개"는 이미 숫자로 있다. 이 장식 하나 지키려고 <code>smoke-status-ring.mjs</code> <b>343줄</b>이 고정돼 있다 — 가장 비싼 장식</td></tr>
+<tr><td class="k">회전 초침 <code>.ring-hand</code></td><td><span class="tag cut">삭제</span></td><td>물 게이지가 시계로 읽히는 직접 원인</td></tr>
+<tr><td class="k">hover 전용 % 숫자</td><td><span class="tag cut">삭제</span></td><td>노치는 마우스를 올리는 창이 아니다. 정보를 숨기는 쪽으로만 작동 → 항상 작게 표시</td></tr>
+<tr><td class="k">한글화 접두사 33개 규칙 + 용어사전 15개</td><td><span class="tag cut">삭제</span></td><td>목적어가 영어면 "현재 작업을 검토하는 중"이라는 <b>무정보 문장</b>으로 수렴. 최종 폴백은 "Codex 작업 진행 중". 규칙만 33개인데 대부분 상수로 떨어진다</td></tr>
+<tr><td class="k">개발자 본인 세션 문구 하드코딩</td><td><span class="tag cut">삭제</span></td><td><code>ACTIVITY_TEXT_LABELS</code>에 "Recapturing final visual output" 등 <b>이 프로젝트를 만들던 세션의 어휘</b>가 제품에 박혀 있다. 남의 세션에선 절대 매칭 안 됨</td></tr>
+<tr><td class="k">8.5px 폰트 축소</td><td><span class="tag cut">삭제</span></td><td>8.5px는 읽을 수 없다. "잘리지 않는다"는 통과해도 "읽힌다"는 아니다 → 최소 11px, 넘치면 자른다</td></tr>
+<tr><td class="k">reset 시각 예약 알림 (최대 7일 setTimeout)</td><td><span class="tag cut">죽음</span></td><td>앱 재시작 시 통째로 소실, 복원 코드 없음. 대부분 발화 전에 프로세스가 재시작된다</td></tr>
+<tr><td class="k">권한요청 자동거절 경로</td><td><span class="tag cut">죽음</span></td><td>앱이 <code>experimentalApi:false</code>로 초기화하므로 이 시나리오 자체가 발생하지 않는다</td></tr>
+<tr><td class="k"><code>--dev</code> / packaged codex.exe 분기 / <code>compactLine</code> / <code>transport-error</code></td><td><span class="tag cut">죽음</span></td><td>선언만 있고 읽는 곳이 0. <code>extraResources</code>가 없어 패키징돼도 그 경로에 파일이 안 생긴다</td></tr>
+<tr><td class="k">출처 4종 × 접근 3종 = 12가지 문구 분기</td><td><span class="tag move">축소</span></td><td>direct / 그 외 2단계면 충분</td></tr>
+<tr><td class="k">diff 카드 (드로어)</td><td><span class="tag move">축소</span></td><td>접힘 바의 <code>+184 −12</code> 칩으로 충분. 드로어 카드는 자리만 먹는다</td></tr>
+</table>
+
+<h3>고친다 — 조사 중 나온 실제 결함</h3>
+<table>
+<tr><th>결함</th><th>영향</th></tr>
+<tr><td class="k">세션 목록 경과시간이 멈춘 채 표시</td><td><code>app.ts:770-773</code>이 <code>.session-time</code>을 찾는데 <code>createSessionRow</code>가 그 엘리먼트를 만들지 않는다. 렌더키가 안 바뀌면 시간이 영영 안 는다 — <b>실동작 버그</b></td></tr>
+<tr><td class="k">한글이 폰트 없이 렌더링</td><td>번들된 OpenAI Sans woff2 2벌에 <b>한글 글리프 0자</b>(fontTools cmap 실측). UI 한국어가 전부 맑은 고딕으로 떨어지고, 500 웨이트가 없어 "0분 00초"에서 숫자와 한글의 굵기가 어긋난다 → <b>Pretendard 서브셋 번들</b></td></tr>
+<tr><td class="k">같은 상태에 색이 두 개</td><td><code>SESSION_COLORS</code> 6색과 <code>--mode-signal</code> 6색이 충돌. thinking이 세션 점에서는 초록, 나머지 전부에서는 파랑 → <b>단일 토큰으로 통합</b></td></tr>
+<tr><td class="k">스크린리더 폭주</td><td><code>&lt;main aria-live="polite"&gt;</code>가 1초마다 갱신되는 경과시간을 통째로 감싼다 → 상태 문구만 live로 좁힌다</td></tr>
+<tr><td class="k">App Server가 죽어도 UI에 표시 없음</td><td><code>transport-error</code>를 emit만 하고 구독자가 없다. 한도 링이 캐시 값에 고정된 걸 사용자가 알 방법이 없다 → <b>연결 상태 배지</b></td></tr>
+<tr><td class="k">스모크 2개가 이미 깨져 있음</td><td><code>smoke-instruction-touch</code>는 "Codex 세션"을 기대하는데 현재 UI는 "본작업", <code>smoke-render-performance</code>는 "Codex · 세션"을 기대하는데 현재는 "주간 활동량". 회귀를 못 잡는 상태</td></tr>
+<tr><td class="k">터치 타깃 미달</td><td>폴드 토글 38×12px 등이 WCAG 24×24 미달</td></tr>
+</table>
+
+<h3>새로 만든다</h3>
+<table>
+<tr><th>항목</th><th>내용</th></tr>
+<tr><td class="k"><span class="tag new">신규</span> 액체 엔진</td><td>SVG 2중 사인파 · 원형(코덱스) / 스퀘어클 잉크웰(클로드) 두 벌기</td></tr>
+<tr><td class="k"><span class="tag new">신규</span> 에이전트 추상화</td><td><code>contracts.ts</code>에 <code>vendor</code> 필드 추가, <code>CodexService</code> 싱글턴 → <code>AgentService</code> 인터페이스 2구현</td></tr>
+<tr><td class="k"><span class="tag new">신규</span> 클로드 스킨</td><td>Clay 팔레트 · 선버스트 마크 · 하단 헤어라인 진행바</td></tr>
+<tr><td class="k"><span class="tag new">신규</span> 통합 파드</td><td>두 에이전트 전환 · 비포커스 쪽 상태 점</td></tr>
+<tr><td class="k"><span class="tag new">신규</span> 작업 타임라인</td><td>단계별 시각 — "언제 어디까지"</td></tr>
+<tr><td class="k"><span class="tag new">신규</span> 서브에이전트 편성표</td><td>에이전트별 이름·상태·토큰 점유</td></tr>
+</table>
+</section>
+
+<!-- ================= 6 ================= -->
+<section>
+<h2><span class="num">06</span> 데이터를 어디서 읽나 — 실측 결과</h2>
+<p>서브에이전트가 <code>~/.claude/</code> 전체를 훑고 트랜스크립트 <b>jsonl 2,727개를 전량 파싱</b>해 레코드 타입을 세고, append-only 여부와 부분 라인 위험까지 실측했습니다. 결론부터 말하면 <b>읽기는 클로드가 코덱스보다 훨씬 잘 보이고, 쓰기는 코덱스만 됩니다.</b></p>
+
+<h3>읽을 수 있는 것</h3>
+<table>
+<tr><th>항목</th><th>출처</th><th>노치에서 쓰는 곳</th></tr>
+<tr><td class="k">살아있는 세션</td><td><code>~/.claude/sessions/&lt;pid&gt;.json</code> — pid·sessionId·cwd·시작시각·표시이름·버전</td><td>세션 목록 · 실행 여부 판정</td></tr>
+<tr><td class="k">대화·툴 호출 전문</td><td><code>projects/&lt;enc&gt;/&lt;sid&gt;.jsonl</code> (append-only 실측 확인)</td><td>현재 작업 문구 · 상태</td></tr>
+<tr><td class="k">토큰</td><td>assistant <code>message.usage</code> — input/output/cache 5m·1h 분리·iterations. <b>샘플 5,629건 중 누락 0</b></td><td>컨텍스트 게이지 · 편성표</td></tr>
+<tr><td class="k">서브에이전트</td><td><code>Agent</code> tool_use + 완료 시 <code>toolUseResult</code>: <code>agentId · agentType · resolvedModel · totalTokens · totalDurationMs · toolStats</code></td><td><b>편성표 전체</b></td></tr>
+<tr><td class="k">서브에이전트 전문</td><td><code>subagents/agent-&lt;id&gt;.jsonl</code> 1,656개 + meta에 <code>spawnDepth</code></td><td>파고들기 · 중첩 깊이</td></tr>
+<tr><td class="k">병렬 워크플로</td><td><code>workflows/wf_*/journal.jsonl</code> — <code>started</code>만 있고 <code>result</code> 없으면 <b>실행 중</b></td><td>"N개 병렬 가동" 배지</td></tr>
+<tr><td class="k">진행률</td><td><code>tasks/&lt;sid&gt;/{N}.json</code> — <code>subject · activeForm · status · blocks · blockedBy</code></td><td><b>타임라인의 실제 데이터원</b></td></tr>
+<tr><td class="k">컨텍스트 점유</td><td>마지막 턴 <code>usage</code>의 input+cache_read+cache_creation 합 (컴팩션 시엔 <code>compactMetadata.preTokens</code>, 실측 998,509)</td><td><b>잉크웰 수위</b></td></tr>
+<tr><td class="k">모델·추론강도</td><td><code>message.model</code> · 최상위 <code>effort</code></td><td>바 우측 배지</td></tr>
+<tr><td class="k">사고 정지·에러</td><td><code>system/api_error</code> · <code>model_refusal_fallback</code> · <code>turn_duration</code></td><td>오류 상태색</td></tr>
+</table>
+
+<h3>못 읽는 것 — 설계를 바꿔야 하는 지점</h3>
+<table>
+<tr><th>없는 것</th><th>확인 범위</th><th>대응</th></tr>
+<tr><td class="k">주간·5시간 한도 잔량</td><td><code>.claude.json</code>·<code>.credentials.json</code>·<code>passesEligibilityCache</code>·<code>metricsStatusCache</code> 전부 확인. <code>api_error.rateLimits</code>는 <b>128건 전부 null</b>. <code>statsig/</code>는 아예 없음</td><td><b>클로드 게이지는 한도가 아니라 「컨텍스트 여유」로 간다.</b> 5시간 창 토큰 누적은 절대량 숫자로만 표시</td></tr>
+<tr><td class="k">비용 USD</td><td>단가 테이블이 로컬에 없음</td><td>토큰 수로만 표시. 환산은 안 한다</td></tr>
+<tr><td class="k">타이핑 중 실시간 델타</td><td>jsonl은 메시지 완성 후 한 줄로 기록</td><td>"응답 생성 중" 상태만 표시. 글자 스트리밍은 포기</td></tr>
+</table>
+
+<h3>지시 보내기 — 코덱스와 결정적으로 다르다</h3>
+<p>코덱스는 <code>\\.\pipe\codex-ipc</code> 파이프가 <b>실제로 열려 있어</b> 실행 중 세션에 밀어넣을 수 있습니다. 클로드는 대응 파이프도 리스닝 포트도 없습니다(<code>claude.exe</code> LISTEN 0개). 그래서 세 갈래인데, <b>여기는 결정이 필요합니다.</b></p>
+<table>
+<tr><th>안</th><th>동작</th><th>대가</th></tr>
+<tr><td class="k">A · 훅 큐 <span class="tag new">권장</span></td><td>노치가 큐 파일에 지시를 쓰고, <code>settings.json</code> 훅이 다음 턴 시작 때 읽어 주입. 코덱스의 "다음 턴에 예약"과 동작이 같다</td><td><code>~/.claude/settings.json</code>에 훅 1개 추가 필요 (설정 변경 승인 필요)</td></tr>
+<tr><td class="k">B · 노치 소유 세션</td><td><code>claude -p --input-format stream-json</code> 로 노치가 띄운 세션에는 실시간 연속 주입</td><td>GUI에서 이미 돌고 있는 세션에는 못 보낸다</td></tr>
+<tr><td class="k">C · 분기 실행</td><td><code>claude -r &lt;sid&gt; --fork-session -p "지시"</code> 로 기존 대화를 분기해 새로 실행</td><td>같은 세션이 아니라 사본. GUI 세션과 동시 실행 시 충돌 위험</td></tr>
+</table>
+<div class="note"><b>제 권고는 A + B 병행입니다.</b> GUI에서 돌고 있는 세션에는 훅 큐로 "다음 턴 예약"(코덱스와 같은 UX), 노치에서 새로 시킬 때는 B로 직접 소유. C는 위험 대비 이득이 없어 뺍니다. 훅 추가는 <code>settings.json</code> 변경이라 <b>따로 승인을 받고</b> 진행합니다.</div>
+
+<h3>구현 함정 6가지 — 실측으로 확인된 것</h3>
+<ul>
+<li><code>sessions/&lt;pid&gt;.json</code> <b>존재만 믿으면 안 된다</b> — 죽은 pid의 파일이 남아 있다가 나중에 사라지는 것을 관측. 파일 존재 <b>AND</b> pid 생존으로 판정</li>
+<li><code>cache_read_input_tokens</code>는 턴마다 <b>누적 재계산</b> 값 — 단순 합산하면 과대집계</li>
+<li>디렉터리명 인코딩은 <b>비가역</b>(한글 1글자도 <code>-</code> 1개) — 역파싱 금지, 레코드의 <code>cwd</code>를 쓴다</li>
+<li>툴 이름은 <code>Task</code>가 아니라 <b><code>Agent</code></b>. <code>Workflow</code>·<code>TaskCreate</code>도 별개</li>
+<li>대용량 툴 출력은 <code>tool-results/&lt;id&gt;.txt</code>로 빠진다 — 트랜스크립트만 읽으면 내용이 없다</li>
+<li>컴팩션 중 <b>232초 무응답</b> 관측 — mtime 침묵을 세션 종료로 오판하면 안 된다</li>
+</ul>
+<div class="note"><b>지름길 하나.</b> <code>settings.json</code>에 이미 <code>PostToolUse</code> 매처 <code>Agent|Workflow|TaskCreate</code> → <code>hooks/delegation-receipt.mjs</code> 가 걸려 있습니다. 파일 감시로 폴링하지 않고 <b>여기에 노치 이벤트 한 줄만 얹으면</b> 서브에이전트 파견이 즉시 노치에 뜹니다.</div>
+</section>
+
+<!-- ================= 7 ================= -->
+<section>
+<h2><span class="num">07</span> 폭주 방지 — 진단 결과</h2>
+<p>서브에이전트 3기(CPU·메모리/IO·알림)에 반증 에이전트를 붙여 전수 진단했습니다. <b>지금 이 노치는 유휴 상태에서도 쉬지 않습니다.</b> 그리고 몇 가지는 성능이 아니라 <b>사용자 통제권</b> 문제입니다.</p>
+
+<h3>지금 당장 사용자를 괴롭히는 것</h3>
+<table>
+<tr><th>증상</th><th>원인</th></tr>
+<tr><td class="k"><span class="tag cut">치명</span> Alt+F4가 <b>'맨 위로 올리기'</b>가 된다</td><td><code>main.ts:252</code>가 close를 <code>preventDefault()</code> 하고 <code>forceRaise</code> 복구를 예약 → <code>moveTop()</code>. 닫으려는 행동이 전면 부상으로 <b>보상</b>된다. hide는 25ms 뒤 재표시, closed는 창 재생성, window-all-closed도 재생성. 종료 경로는 서랍 안 버튼 하나뿐</td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 로그인 자동시작을 <b>동의 없이</b> 등록</td><td><code>main.ts:66</code>이 무조건 <code>openAtLogin:true</code>. 실패하면 <code>reg.exe ADD ... /f</code>로 강제 덮어쓰기. <b>해제 경로가 코드에 없다</b> — 사용자가 지워도 다음 실행에 되살아난다</td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 한도 알림이 <b>초당 2개</b>까지 터진다</td><td><code>notifier.ts:53-61</code> 상향·하향 임계가 같은 값(20/10)이고 두 <code>if</code>가 배타적이지 않다. 히스테리시스·쿨다운·중복억제 전부 없음. 판정은 1Hz 스냅샷마다. 게다가 한도 값 자체가 소스 전환으로 진동할 수 있다</td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 스크린리더가 끝없이 읽는다</td><td><code>index.html:11</code> <code>&lt;main aria-live="polite"&gt;</code>가 UI <b>전체</b>를 감싸고, 그 안 경과시간이 <b>매초</b> 갱신</td></tr>
+<tr><td class="k"><span class="tag cut">높음</span> 재시작마다 옛 승인요청이 <b>전부 다시</b> 알림</td><td><code>notifier.ts:13</code> 중복방지 Set이 메모리 전용 + <code>createdAt</code> 나이 게이트 없음. 자동시작과 겹치면 부팅마다 재현</td></tr>
+</table>
+
+<h3>보이지 않게 태우고 있는 것</h3>
+<table>
+<tr><th>항목</th><th>실측·근거</th><th>수리</th></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 좀비 세션이 영원히 "작업 중"</td><td><code>codex-service.ts:92</code> <code>visibleSessions(sessions, <b>_now</b>)</code> — <b>now를 받고도 안 쓴다.</b> 비정상 종료된 롤아웃이 3일간 working으로 남고, 그동안 초침이 900ms로 무한 회전 + 초당 페인트</td><td>5분 나이 컷오프 한 줄. <b>이 하나로 무한회전·슬로시·초당 페인트가 동시에 죽는다</b></td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 매초 74개 파일 stat</td><td><code>jsonl-session-store.ts:605-627</code> — 30개 상한이 <b>stat을 다 끝낸 뒤</b> 적용된다. 실측 74파일 17ms / 245파일 42ms → 하루 <b>6.4M~21M syscall</b></td><td>슬라이스를 stat 앞으로. 유휴 시 폴링 5초로 backoff. 오늘 디렉터리에 <code>fs.watch</code></td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 원장 56KB를 초당 1회 디스크 재기록</td><td><code>codex-service.ts:328</code> — 시그니처에 <code>size·updatedAt</code>이 들어 매 틱 달라진다. 최악 <b>4.8 GB/일 쓰기</b></td><td>30초 디바운스 + 시그니처에서 size 제외, updatedAt 초 단위 절사</td></tr>
+<tr><td class="k"><span class="tag cut">치명</span> 매 틱 가짜 "변경" 판정</td><td><code>jsonl-session-store.ts:695</code> <code>refreshedSession !== cached.session</code> — <b>참조 비교</b>인데 바로 위에서 항상 새 객체를 만든다. 항상 참 → rebuild·IPC·렌더가 <b>전부 2배</b></td><td>이 분기 삭제. 제목·아티팩트 변경은 이미 값 비교로 잡힌다</td></tr>
+<tr><td class="k"><span class="tag move">높음</span> 활성 롤아웃 매초 전량 재파싱</td><td>증분 오프셋 없음. 61MB 파일의 8.25MB 윈도 재파싱 <b>51ms</b>, 메인 프로세스 137→165MB 톱니 관측</td><td>파싱 오프셋 저장 후 append 구간만</td></tr>
+<tr><td class="k"><span class="tag move">높음</span> app-server 무한 재시도 + 고아 프로세스</td><td>백오프 없는 60초 루프가 <b>2개</b>(메인 <code>:226</code>, 렌더러 <code>app.ts:1426</code>). Job Object·will-quit 정리 없음. <code>initialize</code> 타임아웃 시 <code>#stop()</code>을 안 불러 <b>영구 wedge</b></td><td>지수 백오프 1→15분, 실패 시 <code>#stop()</code> 보장, 종료 시 kill</td></tr>
+<tr><td class="k"><span class="tag move">높음</span> 스로틀링이 구조적으로 봉쇄</td><td><code>backgroundThrottling</code> 설정 0건 + <code>main.ts:293</code>이 <code>disable-renderer-backgrounding</code> 스위치를 <b>전역으로 켠다</b> + 1.5초 가드가 최소화를 되살린다</td><td>유휴 판정에서만 스로틀링 켜기, 사용자 최소화는 존중</td></tr>
+<tr><td class="k"><span class="tag move">보통</span> 접어도 렌더가 안 멈춘다</td><td><code>app.ts:1102</code> render()에 folded 조기 반환 없음 — 200건 정렬 + <code>JSON.stringify</code> 6회를 초당 최대 2회 계속</td><td>folded면 즉시 반환. 보이는 건 14px 슬라이버뿐이라 잃는 정보 0</td></tr>
+<tr><td class="k"><span class="tag move">보통</span> 렌더러 250ms 무제한 재로드 루프</td><td><code>main.ts:261-273</code> — 재시도 횟수 상한도 백오프도 없다</td><td>250ms→1s→4s, 5회 실패 시 정적 오류 표시로 전환</td></tr>
+</table>
+
+<h3>새 노치의 성능 예산 — 이 숫자로 검수합니다</h3>
+<table>
+<tr><th>상태</th><th>스냅샷 IPC</th><th>디스크</th><th>렌더</th><th>알림</th></tr>
+<tr><td class="k">유휴 (에이전트 없음)</td><td><b>0회/초</b> (서명 게이트)</td><td>stat ≤30회 / <b>5초</b></td><td>0</td><td>없음</td></tr>
+<tr><td class="k">활성 (작업 중)</td><td>변화 있을 때만 최대 1회/초</td><td>append 구간만 증분</td><td>변경 노드만</td><td>밴드 전이 시에만</td></tr>
+<tr><td class="k">접힘</td><td>0회/초</td><td>≤30회 / 10초</td><td><b>정지</b></td><td>유지</td></tr>
+</table>
+<div class="note"><b>통제권 3원칙도 같이 넣습니다.</b> ① 노치는 <b>닫을 수 있다</b> — Alt+F4는 트레이로 내려가고, 트레이에서 종료·접기·자동시작을 켠다. ② 자동시작은 <b>기본 꺼짐 토글</b>이고 사용자가 지우면 되살리지 않는다. ③ 노치는 <b>포커스를 뺏지 않는다</b> — 조용한 재배치와 전면 이동을 분리하고 <code>moveTop</code>은 최초 1회 + 60초 쿨다운.</div>
+
+</section>
+
+<section>
+<h2><span class="num">08</span> 제작 순서</h2>
+<p>각 단계마다 <b>돌아가는 상태</b>로 끝냅니다. 중간에 멈춰도 노치는 계속 씁니다.</p>
+<table>
+<tr><th>단계</th><th>하는 일</th><th>끝났다고 말할 조건</th></tr>
+<tr><td class="k">0 · 안전망</td><td>브랜치 분리 · 깨진 스모크 2개 수리 · 기준선 확보</td><td><code>npm test</code> 46/46 유지, 스모크 11개 전부 pass</td></tr>
+<tr><td class="k">1 · 폭주·통제권</td><td>좀비 세션 컷오프 · stat 슬라이스 · 원장 디바운스 · 참조비교 버그 · <b>닫기 가능하게(트레이)</b> · 자동시작 토글 · 알림 히스테리시스 · aria-live 축소</td><td>유휴 30분 CPU·디스크·IPC 실측이 위 예산표 안에 들어옴</td></tr>
+<tr><td class="k">2 · 물 게이지</td><td>초침 삭제 · SVG 액체 엔진 신설(원형/잉크웰 2벌) · 4종 파형 랜덤과 343줄 스모크 폐기 · 링 역할 분리</td><td>실기동 캡처로 물결 확인 + 새 스모크가 수위·색밴드를 실측</td></tr>
+<tr><td class="k">3 · 에이전트 추상화</td><td><code>contracts.ts</code>에 <code>vendor</code> 추가 · <code>CodexService</code> 싱글턴 → <code>AgentService</code> 인터페이스 + <code>CodexAgent</code> 구현 · 스냅샷을 <code>agents[]</code>로 승격</td><td>UI 변경 없이 기존 코덱스 노치가 그대로 동작 (회귀 0)</td></tr>
+<tr><td class="k">4 · 클로드 어댑터</td><td>트랜스크립트 tail 파서 · 서브에이전트/토큰 집계 · 타임라인 이벤트 · 지시 전송 경로</td><td>클로드 코드를 실제로 돌려놓고 노치가 상태를 따라오는 것을 캡처</td></tr>
+<tr><td class="k">5 · Clay 스킨 + 통합</td><td>스킨 토큰 2벌 · 파드 전환 · 타임라인/편성표 컴포넌트 · 한글 폰트 번들</td><td>3가지 실행 조합(클로드만/코덱스만/둘다) 전부 캡처</td></tr>
+<tr><td class="k">6 · 검수</td><td>전체 스모크 · 실기동 시각검수 · 상주 테스트</td><td>사용자 육안 확인</td></tr>
+</table>
+<div class="note"><b>각 단계는 서브에이전트에 분산 배치합니다.</b> 파서·어댑터·컴포넌트·스모크는 서로 독립이라 병렬로 돌리고, 통합과 시각 판정만 제가 직접 합니다. 단계마다 반증 에이전트를 붙여 "됐다"는 보고를 검증합니다.</div>
+</section>
+
+</div>
+
+<script>
+/* ---------- 물게이지 SVG ---------- */
+let uid=0;
+/* vessel: 'circle'(코덱스) | 'well'(클로드 스퀘어클 잉크웰) */
+function aqSVG(size, level, color, opts){
+  opts=opts||{}; const id='g'+(++uid);
+  const well = opts.vessel==='well';
+  const VES = well ? `<rect x="9" y="9" width="46" height="46" rx="15"/>`
+                   : `<circle cx="32" cy="32" r="23.5"/>`;
+  const TRK = well ? `<rect x="5.4" y="5.4" width="53.2" height="53.2" rx="18.4" fill="none"/>`
+                   : `<circle cx="32" cy="32" r="28" fill="none"/>`;
+  const PERIM = well ? (2*(53.2-2*18.4)*2 + 2*Math.PI*18.4) : 2*Math.PI*28;
+  return `<svg class="aq ${opts.calm?'calm':''}" data-aq="${id}" data-perim="${PERIM.toFixed(1)}"
+     data-level="${level}" ${opts.arc!=null?`data-arc="${opts.arc}"`:''}
+     width="${size}" height="${size}" viewBox="0 0 64 64">
+   <defs>
+    <clipPath id="c${id}">${VES}</clipPath>
+    <linearGradient id="b${id}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${color}" stop-opacity=".95"/>
+      <stop offset="55%" stop-color="${color}" stop-opacity=".78"/>
+      <stop offset="100%" stop-color="${color}" stop-opacity=".55"/></linearGradient>
+    <radialGradient id="gl${id}" cx="34%" cy="24%" r="72%">
+      <stop offset="0%" stop-color="#fff" stop-opacity=".16"/>
+      <stop offset="45%" stop-color="#fff" stop-opacity=".03"/>
+      <stop offset="100%" stop-color="#000" stop-opacity=".22"/></radialGradient>
+    <linearGradient id="rm${id}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff" stop-opacity=".30"/>
+      <stop offset="60%" stop-color="#fff" stop-opacity=".04"/></linearGradient>
+   </defs>
+   ${well?'':TRK.replace('fill="none"',`fill="none" stroke="${color}" stroke-opacity=".12" stroke-width="3.2"`)}
+   ${well?'':TRK.replace('fill="none"',`class="arc" fill="none" stroke="${color}" stroke-width="3.2" stroke-linecap="round" transform="rotate(-90 32 32)"`)}
+   ${VES.replace('/>',` fill="#050506"/>`)}
+   <g clip-path="url(#c${id})">
+     <g class="bobG"><g class="tiltG">
+       <g class="w2"><path class="p2" fill="${color}" fill-opacity=".38"/></g>
+       <g class="w1"><path class="p1" fill="url(#b${id})"/></g>
+       <g class="w1"><path class="p3" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width=".9" stroke-linecap="round"/></g>
+     </g></g>
+     <g class="bubs"></g>
+     ${VES.replace('/>',` fill="url(#gl${id})"/>`)}
+     <path d="${well?'M12 30 A 14 14 0 0 1 26 12':'M14 26 A 20 20 0 0 1 30 11'}" fill="none" stroke="url(#rm${id})" stroke-width="2.4" stroke-linecap="round"/>
+   </g>
+   ${VES.replace('/>',` fill="none" stroke="#fff" stroke-opacity=".10" stroke-width="1"/>`)}
+  </svg>`;
+}
+function waveD(level,amp,wl,ph,close){
+  const yT=8,yB=56, y=yB-(yB-yT)*level, x0=-wl, x1=64+wl*2;
+  let d=`M ${x0} ${y.toFixed(2)}`;
+  for(let x=x0;x<=x1;x+=2){ d+=` L ${x.toFixed(1)} ${(y+Math.sin((x/wl)*Math.PI*2+ph)*amp).toFixed(2)}`; }
+  if(close) d+=` L ${x1} 62 L ${x0} 62 Z`;
+  return d;
+}
+function setAq(svg,level){
+  const edge=Math.min(level,1-level), k=Math.min(1,edge*6+.15);
+  svg.querySelector('.p1').setAttribute('d',waveD(level,1.9*k,32,0,true));
+  svg.querySelector('.p2').setAttribute('d',waveD(level+.012,1.25*k,21,1.9,true));
+  svg.querySelector('.p3').setAttribute('d',waveD(level,1.9*k,32,0,false));
+  const a=svg.querySelector('.arc');
+  if(a){ const C=+svg.dataset.perim;
+    a.setAttribute('stroke-dasharray',`${C} ${C}`);
+    a.setAttribute('stroke-dashoffset',String(C*(1-(svg.dataset.arc?+svg.dataset.arc:level)))); }
+  if(!svg.querySelector('.bubs').childElementCount){
+    const g=svg.querySelector('.bubs');
+    for(let i=0;i<4;i++){const c=document.createElementNS('http://www.w3.org/2000/svg','circle');
+      c.setAttribute('cx',String(22+i*6+(i%2?2:-2)));c.setAttribute('cy',String(50-i*3));
+      c.setAttribute('r',String(.7+(i%3)*.35));c.setAttribute('fill','#fff');c.setAttribute('fill-opacity','.5');
+      c.setAttribute('class','bub');c.style.animationDelay=(i*.85)+'s';g.appendChild(c);}
+  }
+}
+
+/* ---------- 선버스트(클로드) 게이지 ---------- */
+/* 앤트로픽 선버스트 마크 — 꽃잎형 광선 11개 */
+function sunburst(size,color,pulse,opts){
+  opts=opts||{}; const R=11, rays=[], cx=32, cy=32;
+  const ri=4.8, ro=opts.compact?21:23, hw=4.3;
+  for(let i=0;i<R;i++){
+    const a=(i/R)*Math.PI*2 - Math.PI/2;
+    const ux=Math.cos(a),uy=Math.sin(a), nx=-uy,ny=ux;
+    const mid=ri+0.58*(ro-ri);
+    const P=(r,w)=>`${(cx+ux*r+nx*w).toFixed(2)} ${(cy+uy*r+ny*w).toFixed(2)}`;
+    rays.push(`<path d="M ${P(ri,1.15)} Q ${P(mid,hw)} ${P(ro,0)} Q ${P(mid,-hw)} ${P(ri,-1.15)} Z"
+      fill="${color}" fill-opacity=".96"/>`);
+  }
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" style="display:block">
+    ${rays.join('')}
+    <circle cx="32" cy="32" r="5.4" fill="${color}">
+      ${pulse?'<animate attributeName="r" values="5.4;7.2;5.4" dur="2.1s" repeatCount="indefinite"/><animate attributeName="fill-opacity" values="1;.62;1" dur="2.1s" repeatCount="indefinite"/>':''}
+    </circle>
+  </svg>`;
+}
+/* OpenAI 마크 (근사) */
+function oaimark(size,color){
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" style="display:block">
+    <g fill="none" stroke="${color}" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M32 12 L48 21 L48 39 L32 48 L16 39 L16 21 Z"/>
+      <path d="M32 12 L32 30 M48 21 L32 30 M32 48 L32 30 M16 39 L32 30"/>
+    </g></svg>`;
+}
+
+/* ---------- 노치 목업 조립 ---------- */
+function bar(o){
+  const g = o.agent==='claude' ? sunburst(36,o.color,o.pulse) : oaimark(38,'#fff');
+  const gauge = aqSVG(46,o.level,o.color,{vessel:o.agent==='claude'?'well':'circle'});
+  return `<div class="nbar">
+    <div class="sesstoggle"><span style="font-size:13px">›</span><span>${o.sessions}</span></div>
+    <div style="display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;min-width:0">
+      <div class="nbrand">${g}</div>
+      <div class="ncore">
+        <div class="nphase">${o.attention?'<span style="width:6px;height:6px;border-radius:50%;background:'+o.color+';display:inline-block"></span>':''}${o.phase}</div>
+        <div class="nline"><b>${o.elapsed}</b>${o.chips||''}<span class="ndetail">${o.detail}</span></div>
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:12px">${o.pods||''}${gauge}</div>
+    ${o.agent==='claude'?`<div class="progline"><i style="width:${Math.round((o.progress||0)*100)}%"></i></div>`:''}
+  </div>`;
+}
+function pod(agent,color,active,label,dot){
+  const mark = agent==='claude' ? sunburst(14,color,false,{compact:true}) : oaimark(14,color);
+  return `<span class="pod ${active?'active':''}" style="--s:${color};--s-rgb:${(h=>{const n=parseInt(h.slice(1),16);return[(n>>16)&255,(n>>8)&255,n&255].join(',')})(color)}">
+    ${mark}<span class="plab" style="color:${active?color:'rgba(255,255,255,.45)'}">${label}</span>
+    <span class="pdot" style="background:${dot}"></span></span>`;
+}
+
+/* 실제 데이터원: ~/.claude/tasks/<sid>/{N}.json 의 subject·activeForm·status */
+const TL = [
+  {l:'노치 전수 분석',t:'완료',s:'done'},{l:'물 게이지 진단',t:'완료',s:'done'},
+  {l:'클로드 데이터원 조사',t:'완료',s:'done'},{l:'액체 엔진 구현',t:'진행 중',s:'now'},
+  {l:'통합 배선',t:'대기',s:''},{l:'실기동 검수',t:'대기',s:''}
+];
+/* 실제 데이터원: Agent tool_use + toolUseResult(agentType·resolvedModel·totalTokens·toolStats) */
+const AGENTS = [
+  {n:'Explore · 렌더러 전수',   m:'Fable', p:1.0, c:'#8AA678', tok:'48.2k', st:'완료 · 읽기 12'},
+  {n:'general-purpose · 계약',  m:'Opus',  p:.61, c:'#D97757', tok:'31.4k', st:'가동 5분 12초'},
+  {n:'Plan · 마이그레이션',      m:'Opus',  p:.34, c:'#D4A27F', tok:'17.0k', st:'가동 2분 03초'}
+];
+
+function claudeDrawer(){
+  return `<div class="ndraw">
+    <div class="pcard">
+      <span class="eyebrow">현재 작업</span>
+      <div class="big">렌더러 상태 로직을 두 에이전트용으로 일반화하는 중</div>
+      <div class="tl">${TL.map(n=>`<div class="node ${n.s}"><span class="dot"></span><span class="lb">${n.l}</span><span class="t">${n.t}</span></div>`).join('')}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:12px">
+      <div class="pcard">
+        <div style="display:flex;justify-content:space-between;align-items:baseline">
+          <span class="eyebrow">서브에이전트 편성</span><span style="font-size:11px;opacity:.5">3기 가동 · 96k</span></div>
+        ${AGENTS.map(a=>`<div class="agrow">
+          <span class="adot" style="background:${a.c}"></span>
+          <span class="abar"><i class="afill" style="width:${a.p*100}%;background:${a.c}30"></i>
+            <span class="aname">${a.n}</span><span class="amodel">${a.m}</span></span>
+          <span class="atok">${a.tok}</span></div>
+          <div class="ast">${a.st}</div>`).join('')}
+      </div>
+      <div class="pcard">
+        <span class="eyebrow">컨텍스트 · 토큰</span>
+        <div style="margin-top:9px">
+          <div class="krow"><span>컨텍스트 여유</span><b>72%</b></div><div class="meter"><i style="width:72%"></i></div>
+          <div class="krow"><span>압축까지</span><b>약 280k</b></div>
+          <div class="krow" style="margin-top:11px"><span>이번 세션 누적</span><b>1.24M</b></div>
+          <div class="krow"><span>서브에이전트 몫</span><b>96.6k</b></div>
+          <div class="krow"><span>변경</span><b style="color:#8AA678">+184</b> <b style="color:#C4564A">−12</b></div>
+          <div class="krow"><span>모델</span><b>Opus 5 · high</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="pcard inst">
+      <input placeholder="예: 편성표부터 먼저 붙이고 타임라인은 나중에" />
+      <button class="send">보내기</button>
+    </div>
+  </div>`;
+}
+
+document.getElementById('cbar').innerHTML = bar({agent:'claude',color:'#D97757',level:.72,pulse:true,sessions:2,
+  phase:'서브에이전트 3기 파견 중', elapsed:'8분 14초', detail:'작업폴더 · codex-notch', progress:.58,
+  chips:'<span style="color:#8AA678;font-size:12px">+184</span><span style="color:#C4564A;font-size:12px">−12</span>'});
+document.getElementById('cfull').innerHTML = bar({agent:'claude',color:'#D97757',level:.72,pulse:true,sessions:2,
+  phase:'서브에이전트 3기 파견 중', elapsed:'8분 14초', detail:'작업폴더 · codex-notch', progress:.58,
+  chips:'<span style="color:#8AA678;font-size:12px">+184</span><span style="color:#C4564A;font-size:12px">−12</span>'}) + claudeDrawer();
+
+document.getElementById('u1').innerHTML = bar({agent:'claude',color:'#D97757',level:.72,pulse:true,sessions:1,
+  phase:'파일을 읽는 중', elapsed:'2분 07초', detail:'클로드 코드 단독', progress:.22});
+document.getElementById('u2').innerHTML = bar({agent:'codex',color:'#64a8ff',level:.63,pulse:false,sessions:1,
+  phase:'현재 작업을 계획하는 중', elapsed:'25분 13초', detail:'코덱스 단독'});
+const PODS_C = `<div class="pods">${pod('claude','#D97757',true,'CLAUDE','#D97757')}${pod('codex','#8E8E93',false,'CODEX','#8AA678')}</div>`;
+const PODS_X = `<div class="pods">${pod('claude','#8E8E93',false,'CLAUDE','#D97757')}${pod('codex','#64a8ff',true,'CODEX','#64a8ff')}</div>`;
+document.getElementById('u3').innerHTML = bar({agent:'claude',color:'#D97757',level:.72,pulse:true,sessions:2,
+  phase:'서브에이전트 3기 파견 중', elapsed:'8분 14초', detail:'', pods:PODS_C, progress:.58});
+document.getElementById('u4').innerHTML = bar({agent:'codex',color:'#64a8ff',level:.63,pulse:false,sessions:3,
+  phase:'현재 작업을 계획하는 중', elapsed:'25분 13초', detail:'', pods:PODS_X});
+
+/* 실험실 게이지 */
+let LV=.63, COLOR='#5de6c1';
+function paintLab(){
+  document.getElementById('newwrap').innerHTML = aqSVG(54,LV,COLOR,{});
+  document.getElementById('newreal').innerHTML = aqSVG(54,LV,COLOR,{});
+  document.querySelectorAll('#newwrap svg,#newreal svg').forEach(s=>setAq(s,LV));
+  document.getElementById('oldring').style.setProperty('--lv',(LV*100)+'%');
+  document.querySelectorAll('.old-ring').forEach(r=>{});
+}
+function paintAll(){ document.querySelectorAll('.aq').forEach(s=>{
+  if(!s.querySelector('.p1').getAttribute('d')) setAq(s, +s.dataset.level); }); }
+paintLab(); paintAll();
+document.querySelectorAll('button[data-c]').forEach(b=>{
+  b.onclick=()=>{document.querySelectorAll('button[data-c]').forEach(x=>x.classList.remove('on'));
+    b.classList.add('on');COLOR=b.dataset.c;paintLab();};
+});
+document.getElementById('calm').onclick=e=>{e.target.classList.toggle('on');
+  document.querySelectorAll('#newwrap .aq,#newreal .aq').forEach(a=>a.classList.toggle('calm'));};
+let timer=null;
+document.getElementById('anim').onclick=e=>{
+  if(timer){clearInterval(timer);timer=null;e.target.classList.remove('on');e.target.textContent='수위 자동 하강 ▶';return;}
+  e.target.classList.add('on');e.target.textContent='정지 ■';
+  timer=setInterval(()=>{LV-=.012; if(LV<=0.03) LV=1;
+    COLOR = LV>.45?'#5de6c1':LV>.2?'#E0A33E':'#C4564A';
+    document.querySelectorAll('button[data-c]').forEach(x=>x.classList.remove('on'));
+    paintLab();},110);
+};
+</script>
+</body>
+</html>
