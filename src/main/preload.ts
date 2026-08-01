@@ -6,6 +6,7 @@ import type {
   InstructionStatus,
   ModelOption,
   NotchSnapshot,
+  NotchViewState,
 } from "../shared/contracts";
 
 const api: CodexNotchApi = {
@@ -26,6 +27,11 @@ const api: CodexNotchApi = {
   },
   toggleExpanded: (expanded) => ipcRenderer.invoke("notch:set-expanded", expanded) as Promise<void>,
   toggleFolded: (folded) => ipcRenderer.invoke("notch:set-folded", folded) as Promise<void>,
+  onViewState: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: NotchViewState) => listener(state);
+    ipcRenderer.on("notch:view-state", handler);
+    return () => ipcRenderer.removeListener("notch:view-state", handler);
+  },
   openThread: (threadId) => ipcRenderer.invoke("notch:open-thread", threadId) as Promise<void>,
   openArtifact: (filePath) =>
     ipcRenderer.invoke("notch:open-artifact", filePath) as Promise<ArtifactActionResult>,

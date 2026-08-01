@@ -8,14 +8,14 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body data-mode="idle" data-attention="none">
-    <main id="notch" class="notch" aria-live="polite">
+    <main id="notch" class="notch">
       <header class="notch-bar">
         <button id="sessions-toggle" class="sessions-toggle" type="button" aria-label="최근 Codex 작업 보기">
           <span class="chevron">&#8249;</span>
           <span id="session-count" class="session-count">0</span>
         </button>
 
-        <div id="activity-toggle" class="activity-toggle" role="button" tabindex="0" aria-label="Codex 노치 펼치기">
+        <div id="activity-toggle" class="activity-toggle">
           <div class="brand" aria-label="Codex Notch">
             <img src="./codex-logo.png" alt="" aria-hidden="true" />
             <button id="model-toggle" class="model-toggle" type="button" aria-label="모델과 EFFORT 선택" aria-expanded="false">
@@ -23,7 +23,7 @@
             </button>
           </div>
 
-          <div id="status-core" class="status-core">
+          <div id="status-core" class="status-core" role="button" tabindex="0" aria-label="Codex 노치 펼치기">
             <span class="phase-line">
               <span id="attention-chip" class="attention-chip" hidden></span>
               <span id="phase" class="phase">준비됨</span>
@@ -149,6 +149,8 @@
         </section>
       </section>
     </main>
+    <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="alert-region" class="sr-only" role="alert" aria-atomic="true"></div>
     <script src="./app.js"></script>
   </body>
 </html>

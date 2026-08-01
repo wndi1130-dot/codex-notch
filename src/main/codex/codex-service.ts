@@ -15,6 +15,15 @@ import {
 } from "./rate-limit-cache";
 
 const ACTIVE_MODES = new Set(["thinking", "working", "waiting"]);
+// A single tool call can run for a long time without appending anything to the
+// rollout — a build, a test suite, a sleep. `updatedAt` only tracks the last
+// written record, so a short cutoff makes a healthy session blink out of the
+// notch and back in when the output finally lands. This window only has to be
+// tight enough to retire rollouts that died mid-turn.
+const ACTIVE_MAX_AGE_MS = 45 * 60_000;
+const ATTENTION_MAX_AGE_MS = 24 * 60 * 60_000;
+const SNAPSHOT_ARTIFACT_LIMIT = 20;
+const ARTIFACT_SAVE_INTERVAL_MS = 30_000;
 const RATE_WITHOUT_RESET_MAX_AGE_MS = 10 * 60_000;
 const WEEK_MINUTES = 7 * 24 * 60;
 const DELIVERABLE_EXTENSIONS = new Set([
@@ -89,9 +98,14 @@ function rootSession(
   return current;
 }
 
-export function visibleSessions(sessions: SessionProgress[], _now: number): SessionProgress[] {
+export function visibleSessions(sessions: SessionProgress[], now: number): SessionProgress[] {
+  // A rollout that died without a completion event keeps its last active mode
+  // forever, so both branches need an age cutoff to retire zombie sessions.
   const ranked = sessions
-    .filter((session) => ACTIVE_MODES.has(session.mode) || session.attention !== null)
+    .filter((session) =>
+      ACTIVE_MODES.has(session.mode) && now - session.updatedAt <= ACTIVE_MAX_AGE_MS ||
+      session.attention !== null && now - session.updatedAt <= ATTENTION_MAX_AGE_MS,
+    )
     .sort((left, right) => sessionPriority(right) - sessionPriority(left));
   const byId = new Map(sessions.map((session) => [session.threadId, session]));
   const visible: SessionProgress[] = [];
@@ -129,10 +143,20 @@ export function findAccessibleArtifact(
   ) ?? null;
 }
 
+// Size and sub-second timestamps are re-stated on every hydrate tick, so the
+// ledger signature keeps only what a real file change moves.
 function artifactHistorySignature(artifacts: ArtifactView[]): string {
   return JSON.stringify(
-    artifacts.map((artifact) => [artifact.path, artifact.updatedAt, artifact.size, artifact.exists]),
+    artifacts.map((artifact) => [
+      artifact.path,
+      Math.floor(artifact.updatedAt / 1_000),
+      artifact.exists,
+    ]),
   );
+}
+
+function snapshotSignature(snapshot: NotchSnapshot): string {
+  return JSON.stringify({ ...snapshot, elapsedMs: 0, updatedAt: 0 });
 }
 
 function artifactPathKey(filePath: string): string {
@@ -234,12 +258,15 @@ export class CodexService extends EventEmitter {
   readonly #rateCache: RateLimitCacheStore;
   readonly #artifactCache: ArtifactCacheStore;
   #snapshot: NotchSnapshot = { ...EMPTY_SNAPSHOT };
+  #snapshotSignature = "";
   #ticker: NodeJS.Timeout | null = null;
   #liveRateLimits: RateLimitView[] = [];
   #liveRateLimitsAt = 0;
   #cachedRateLimits: RateLimitView[] = [];
   #cachedRateLimitsAt = 0;
   #artifacts: ArtifactView[] = [];
+  #artifactSaveTimer: NodeJS.Timeout | null = null;
+  #artifactSaveDirty = false;
 
   constructor(
     store = new JsonlSessionStore(),
@@ -268,6 +295,7 @@ export class CodexService extends EventEmitter {
     this.#store.stop();
     if (this.#ticker) clearInterval(this.#ticker);
     this.#ticker = null;
+    this.#flushArtifactCache();
   }
 
   snapshot(): NotchSnapshot {
@@ -275,7 +303,10 @@ export class CodexService extends EventEmitter {
   }
 
   artifact(filePath: string): ArtifactView | null {
-    return findAccessibleArtifact(this.#snapshot.artifacts, filePath);
+    // The snapshot only carries the newest slice to keep the IPC payload small.
+    // Open/reveal must still resolve against the full ledger, otherwise an
+    // artifact scrolling out of the slice also loses its allow-list entry.
+    return findAccessibleArtifact(this.#artifacts, filePath);
   }
 
   setLiveRateLimits(rateLimits: RateLimitView[], observedAt = Date.now()): void {
@@ -316,6 +347,25 @@ export class CodexService extends EventEmitter {
     });
   }
 
+  // Ledger writes are coalesced into one disk hit per interval; a pending write
+  // is flushed by stop() so a quit never loses the newest artifacts.
+  #scheduleArtifactSave(): void {
+    this.#artifactSaveDirty = true;
+    if (this.#artifactSaveTimer) return;
+    this.#artifactSaveTimer = setTimeout(() => {
+      this.#artifactSaveTimer = null;
+      this.#flushArtifactCache();
+    }, ARTIFACT_SAVE_INTERVAL_MS);
+  }
+
+  #flushArtifactCache(): void {
+    if (this.#artifactSaveTimer) clearTimeout(this.#artifactSaveTimer);
+    this.#artifactSaveTimer = null;
+    if (!this.#artifactSaveDirty) return;
+    this.#artifactSaveDirty = false;
+    this.#artifactCache.save(this.#artifacts);
+  }
+
   #rebuild(): void {
     const now = Date.now();
     const parsed = this.#store.snapshots();
@@ -327,7 +377,7 @@ export class CodexService extends EventEmitter {
     const nextArtifacts = mergeArtifactHistory(this.#artifacts, observedArtifacts);
     if (artifactHistorySignature(nextArtifacts) !== artifactHistorySignature(this.#artifacts)) {
       this.#artifacts = nextArtifacts;
-      this.#artifactCache.save(this.#artifacts);
+      this.#scheduleArtifactSave();
     }
     const sessions = visibleSessions(
       resolvedSessions,
@@ -346,6 +396,9 @@ export class CodexService extends EventEmitter {
       { rateLimits: parsedRateLimits, observedAt: now },
       { rateLimits: this.#cachedRateLimits, observedAt: this.#cachedRateLimitsAt },
     ], rateModel, now);
+    // The ledger is already ordered by updatedAt, and the notch only draws a
+    // list, so the snapshot carries the newest entries instead of the history.
+    const artifacts = this.#artifacts.slice(0, SNAPSHOT_ARTIFACT_LIMIT);
     const next: NotchSnapshot = primary
       ? {
           connected: true,
@@ -356,19 +409,27 @@ export class CodexService extends EventEmitter {
           elapsedMs: primary.startedAt ? Math.max(0, now - primary.startedAt) : 0,
           attention: primary.attention,
           sessions,
-          artifacts: this.#artifacts,
+          artifacts,
           rateLimits,
           updatedAt: now,
         }
       : {
           ...EMPTY_SNAPSHOT,
           connected: parsed.length > 0,
-          artifacts: this.#artifacts,
+          artifacts,
           rateLimits,
           updatedAt: now,
         };
 
     this.#snapshot = next;
-    this.emit("snapshot", next);
+    const signature = snapshotSignature(next);
+    const changed = signature !== this.#snapshotSignature;
+    this.#snapshotSignature = signature;
+    // A live session animates elapsedMs, so it emits on every tick; a fully
+    // idle notch emits only when the snapshot content itself changes.
+    const live = sessions.some(
+      (session) => ACTIVE_MODES.has(session.mode) || session.attention !== null,
+    );
+    if (live || changed) this.emit("snapshot", next);
   }
 }

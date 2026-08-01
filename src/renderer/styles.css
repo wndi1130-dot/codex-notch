@@ -41,6 +41,18 @@
   display: none !important;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 html,
 body {
   width: 100%;
@@ -854,7 +866,9 @@ body:not([data-attention="none"]) .ring-hand {
 
 .limit-ring:hover .ring-inner > #limit-value,
 .limit-ring.show-usage-value .ring-inner > #limit-value,
-.activity-toggle:focus-visible .ring-inner > #limit-value {
+/* Keyboard focus on the status button only. `:focus-within` on the whole toggle
+   would also fire while the model popover holds focus, pinning the number open. */
+.activity-toggle:has(#status-core:focus-visible) .ring-inner > #limit-value {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
 }
@@ -989,21 +1003,20 @@ h2 {
   min-width: 0;
 }
 
-.session-copy strong,
-.session-copy span {
+.session-copy > strong,
+.session-copy > span {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-copy strong {
+.session-copy > strong {
   font-size: 11.5px;
   font-weight: 500;
 }
 
-.session-copy span,
-.session-time {
+.session-copy > span {
   margin-top: 3px;
   color: var(--muted);
   font-size: 9.5px;
@@ -1755,10 +1768,47 @@ footer {
 }
 
 button:focus-visible,
-.activity-toggle:focus-visible,
+.status-core:focus-visible,
 .session-row:focus-visible {
   outline: 2px solid rgba(100, 210, 255, 0.8);
   outline-offset: 2px;
+}
+
+/* Transparent extensions lift each small control to a 24x24 hit area without
+   moving anything the notch bar draws. */
+.fold-toggle::before,
+.model-toggle::before,
+.session-open::before,
+.subtask-open::before,
+#quit-button::before {
+  position: absolute;
+  content: "";
+}
+
+.fold-toggle::before {
+  inset: -12px 0 0;
+}
+
+.model-toggle::before {
+  inset: -7px -1px;
+}
+
+.session-open,
+.subtask-open,
+#quit-button {
+  position: relative;
+}
+
+.session-open::before {
+  inset: -3px -1px;
+}
+
+.subtask-open::before {
+  inset: -3px;
+}
+
+#quit-button::before {
+  inset: -4px 0;
 }
 
 @keyframes session-hand-spin {

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  JsonlSessionStore,
   hydrateSessionArtifacts,
   parseSessionJsonl,
 } from "../src/main/codex/jsonl-session-store";
@@ -272,6 +273,115 @@ test("keeps artifacts across turns, de-duplicates paths, and captures local resu
       [chartPath, baseTime + 3_000],
     ],
   );
+});
+
+test("keeps only the twenty most recent artifacts", () => {
+  const cwd = path.resolve("C:/work/codex-notch");
+  const records = [line("session_meta", { type: "session_meta", id: threadId, cwd })];
+  for (let index = 0; index < 25; index += 1) {
+    records.push(
+      line(
+        "response_item",
+        {
+          type: "custom_tool_call",
+          name: "apply_patch",
+          call_id: `patch-${index}`,
+          input: `*** Begin Patch\n*** Add File: outputs/file-${index}.txt\n+data\n*** End Patch`,
+        },
+        1_000 + index * 1_000,
+      ),
+    );
+  }
+
+  const parsed = parse(records, baseTime + 60_000);
+  assert.equal(parsed.session.artifacts.length, 20);
+  assert.equal(parsed.session.artifacts[0]?.name, "file-24.txt");
+  assert.equal(parsed.session.artifacts[19]?.name, "file-5.txt");
+});
+
+test("folds appended rollout bytes into the cached parse without replaying earlier records", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "codex-notch-store-"));
+  try {
+    const today = new Date();
+    const directory = path.join(
+      root,
+      String(today.getFullYear()),
+      String(today.getMonth() + 1).padStart(2, "0"),
+      String(today.getDate()).padStart(2, "0"),
+    );
+    await mkdir(path.join(root, "outputs"), { recursive: true });
+    await mkdir(directory, { recursive: true });
+    const rollout = path.join(directory, `rollout-2026-07-28T04-00-00-${threadId}.jsonl`);
+    const firstArtifact = path.join(root, "outputs", "first.txt");
+    const secondArtifact = path.join(root, "outputs", "second.txt");
+    await writeFile(firstArtifact, "one", "utf8");
+    await utimes(firstArtifact, new Date(baseTime + 2_000), new Date(baseTime + 2_000));
+    await writeFile(
+      rollout,
+      `${[
+        line("session_meta", { type: "session_meta", id: threadId, cwd: root }),
+        line("event_msg", { type: "task_started", started_at: baseTime / 1_000 }, 1_000),
+        line(
+          "event_msg",
+          {
+            type: "patch_apply_end",
+            success: true,
+            status: "completed",
+            changes: {
+              "outputs/first.txt": { unified_diff: "--- /dev/null\n+++ b/outputs/first.txt\n+one" },
+            },
+          },
+          2_000,
+        ),
+      ].join("\n")}\n`,
+      "utf8",
+    );
+
+    const store = new JsonlSessionStore(root, { titles: async () => new Map<string, string>() });
+    let changeCount = 0;
+    store.on("change", () => {
+      changeCount += 1;
+    });
+
+    await store.poll();
+    assert.equal(changeCount, 1);
+    assert.deepEqual(store.snapshots()[0]?.session.diff, { added: 1, removed: 0, files: 1 });
+
+    await store.poll();
+    assert.equal(changeCount, 1);
+
+    await writeFile(secondArtifact, "two", "utf8");
+    await utimes(secondArtifact, new Date(baseTime + 3_000), new Date(baseTime + 3_000));
+    await appendFile(
+      rollout,
+      `${line(
+        "event_msg",
+        {
+          type: "patch_apply_end",
+          success: true,
+          status: "completed",
+          changes: {
+            "outputs/second.txt": {
+              unified_diff: "--- /dev/null\n+++ b/outputs/second.txt\n+two\n+three",
+            },
+          },
+        },
+        3_000,
+      )}\n`,
+      "utf8",
+    );
+    await store.poll();
+
+    const session = store.snapshots()[0]?.session;
+    assert.equal(changeCount, 2);
+    assert.deepEqual(session?.diff, { added: 3, removed: 0, files: 2 });
+    assert.deepEqual(
+      session?.artifacts.map((artifact) => artifact.path),
+      [secondArtifact, firstArtifact],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("refreshes artifact size, modified time, missing state, and reappearance from the file system", async () => {

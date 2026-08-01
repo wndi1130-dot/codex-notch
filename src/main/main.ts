@@ -1,7 +1,23 @@
 import path from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { app, BrowserWindow, ipcMain, powerMonitor, screen, shell } from "electron";
-import type { InstructionRequest, InstructionStatus, NotchSnapshot } from "../shared/contracts";
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  Menu,
+  nativeImage,
+  powerMonitor,
+  screen,
+  shell,
+  Tray,
+} from "electron";
+import type {
+  InstructionRequest,
+  InstructionStatus,
+  NotchSnapshot,
+  NotchViewState,
+} from "../shared/contracts";
 import { InstructionController } from "./codex/instruction-controller";
 import { CodexService } from "./codex/codex-service";
 import {
@@ -23,17 +39,71 @@ const FOLDED_SIZE = { width: 56, height: 38 };
 const FOLDED_VISIBLE_HEIGHT = 14;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOPMOST_LEVEL = "floating";
-const WINDOW_GUARD_INTERVAL_MS = 1_500;
+// Event handlers (hide, closed, display-*, powerMonitor) drive immediate
+// recovery, so the periodic guard only has to act as a slow safety net.
+const WINDOW_GUARD_INTERVAL_MS = 5_000;
+const MOVE_TOP_COOLDOWN_MS = 60_000;
+// Fractional DPI scaling reports bounds a pixel or two off the requested rect.
+const BOUNDS_TOLERANCE_PX = 2;
+const RENDERER_RETRY_DELAYS_MS = [250, 1_000, 4_000];
+const RENDERER_RETRY_LIMIT = 5;
+const PREFERENCES_FILE = "notch-preferences.json";
+const TRAY_ICON_SIZE = 16;
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let notifier: NotchNotifier | null = null;
 let expanded = false;
 let folded = false;
 let quitting = false;
+// Set only when the user hides the notch on purpose (tray menu or window close).
+let userHidden = false;
+let lastMoveTopAt = 0;
+let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
 const instructionController = new InstructionController(codexService);
+
+interface NotchPreferences {
+  launchAtLogin: boolean;
+  folded: boolean;
+  expanded: boolean;
+}
+
+const DEFAULT_PREFERENCES: NotchPreferences = {
+  launchAtLogin: false,
+  folded: false,
+  expanded: false,
+};
+let preferences: NotchPreferences = { ...DEFAULT_PREFERENCES };
+
+function preferencesPath(): string {
+  return path.join(app.getPath("userData"), PREFERENCES_FILE);
+}
+
+function loadPreferences(): NotchPreferences {
+  try {
+    const stored = JSON.parse(readFileSync(preferencesPath(), "utf8")) as Record<string, unknown>;
+    return {
+      launchAtLogin: stored.launchAtLogin === true,
+      folded: stored.folded === true,
+      expanded: stored.expanded === true,
+    };
+  } catch {
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+
+function savePreferences(): void {
+  try {
+    const file = preferencesPath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(preferences, null, 2)}\n`, "utf8");
+  } catch (error: unknown) {
+    console.error("Unable to persist the Codex Notch preferences", error);
+  }
+}
 
 function instructionRequest(value: unknown): InstructionRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -89,6 +159,24 @@ function configureLoginLaunch(): void {
   }
 }
 
+function clearLoginLaunch(): void {
+  const spec = loginLaunchSpec(companionRuntime());
+  if (!spec) return;
+
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: false,
+      enabled: false,
+      name: spec.name,
+      path: spec.path,
+      args: spec.args,
+    });
+  } catch (error: unknown) {
+    console.error("Unable to clear the Codex Notch login launch", error);
+  }
+  removeWindowsLoginFallback(spec);
+}
+
 function installWindowsLoginFallback(spec: LoginLaunchSpec): boolean {
   const result = spawnSync(
     "reg.exe",
@@ -108,6 +196,25 @@ function installWindowsLoginFallback(spec: LoginLaunchSpec): boolean {
   if (result.status === 0) return true;
   console.error("Unable to install the Codex Notch registry fallback", result.stderr.trim());
   return false;
+}
+
+function removeWindowsLoginFallback(spec: LoginLaunchSpec): boolean {
+  if (process.platform !== "win32") return false;
+  const result = spawnSync(
+    "reg.exe",
+    ["DELETE", WINDOWS_RUN_KEY, "/v", spec.name, "/f"],
+    { windowsHide: true, encoding: "utf8" },
+  );
+  // reg.exe also fails when the value is simply absent, which is the wanted state.
+  return result.status === 0;
+}
+
+function setLaunchAtLogin(enabled: boolean): void {
+  preferences.launchAtLogin = enabled;
+  savePreferences();
+  if (enabled) configureLoginLaunch();
+  else clearLoginLaunch();
+  refreshTrayMenu();
 }
 
 function launchCodexCompanion(argv: readonly string[]): void {
@@ -135,15 +242,17 @@ function topCenterBounds(): Electron.Rectangle {
 
 function sameBounds(left: Electron.Rectangle, right: Electron.Rectangle): boolean {
   return (
-    left.x === right.x &&
-    left.y === right.y &&
-    left.width === right.width &&
-    left.height === right.height
+    Math.abs(left.x - right.x) <= BOUNDS_TOLERANCE_PX &&
+    Math.abs(left.y - right.y) <= BOUNDS_TOLERANCE_PX &&
+    Math.abs(left.width - right.width) <= BOUNDS_TOLERANCE_PX &&
+    Math.abs(left.height - right.height) <= BOUNDS_TOLERANCE_PX
   );
 }
 
 function applyWindowShape(window: BrowserWindow): void {
   if (process.platform !== "win32" && process.platform !== "linux") return;
+  if (appliedShapeFolded === folded) return;
+  appliedShapeFolded = folded;
   window.setShape(
     folded
       ? [{ x: 0, y: 0, width: FOLDED_SIZE.width, height: FOLDED_VISIBLE_HEIGHT }]
@@ -160,42 +269,54 @@ function reposition(): boolean {
   return moved;
 }
 
-let recoveryShouldRaise = false;
+function viewState(): NotchViewState {
+  return { folded, expanded };
+}
 
-function scheduleWindowRecovery(delay = 0, forceRaise = false): void {
-  recoveryShouldRaise ||= forceRaise;
-  if (quitting || windowRecovery) return;
+function sendViewState(target: BrowserWindow | null = mainWindow): void {
+  if (!target || target.isDestroyed()) return;
+  target.webContents.send("notch:view-state", viewState());
+}
+
+function applyViewState(nextFolded: boolean, nextExpanded: boolean, push: boolean): void {
+  folded = nextFolded;
+  expanded = nextFolded ? false : nextExpanded;
+  preferences.folded = folded;
+  preferences.expanded = expanded;
+  savePreferences();
+  reposition();
+  if (push) sendViewState();
+  refreshTrayMenu();
+}
+
+function raiseWindow(window: BrowserWindow): void {
+  const now = Date.now();
+  if (now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS) return;
+  lastMoveTopAt = now;
+  window.moveTop();
+}
+
+function scheduleWindowRecovery(delay = 0): void {
+  if (quitting || userHidden || windowRecovery) return;
   windowRecovery = setTimeout(() => {
     windowRecovery = null;
-    const shouldRaise = recoveryShouldRaise;
-    recoveryShouldRaise = false;
-    ensureWindow(shouldRaise);
+    ensureWindow();
   }, delay);
 }
 
 function enforceWindowPresence(forceRaise = false): void {
-  if (quitting || !app.isReady()) return;
+  if (quitting || userHidden || !app.isReady()) return;
   if (!mainWindow || mainWindow.isDestroyed()) {
     scheduleWindowRecovery();
     return;
   }
 
   const window = mainWindow;
-  let recovered = false;
-  if (window.isMinimized()) {
-    window.restore();
-    recovered = true;
-  }
-  if (!window.isAlwaysOnTop()) {
-    window.setAlwaysOnTop(true, TOPMOST_LEVEL);
-    recovered = true;
-  }
-  recovered = reposition() || recovered;
-  if (!window.isVisible() && !window.webContents.isLoading()) {
-    window.showInactive();
-    recovered = true;
-  }
-  if (forceRaise || recovered) window.moveTop();
+  if (window.isMinimized()) window.restore();
+  if (!window.isAlwaysOnTop()) window.setAlwaysOnTop(true, TOPMOST_LEVEL);
+  reposition();
+  if (!window.isVisible() && !window.webContents.isLoading()) window.showInactive();
+  if (forceRaise) raiseWindow(window);
 }
 
 function startWindowGuard(): void {
@@ -208,7 +329,59 @@ function stopWindowGuard(): void {
   if (windowRecovery) clearTimeout(windowRecovery);
   windowGuard = null;
   windowRecovery = null;
-  recoveryShouldRaise = false;
+}
+
+function setNotchHidden(hidden: boolean): void {
+  userHidden = hidden;
+  if (hidden) {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+  } else {
+    ensureWindow();
+  }
+  refreshTrayMenu();
+}
+
+function trayIcon(): Electron.NativeImage {
+  const icon = nativeImage.createFromPath(path.join(__dirname, "../renderer/codex-logo.png"));
+  return icon.isEmpty() ? icon : icon.resize({ width: TRAY_ICON_SIZE, height: TRAY_ICON_SIZE });
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: userHidden ? "노치 보이기" : "노치 숨기기",
+      click: () => setNotchHidden(!userHidden),
+    },
+    {
+      label: folded ? "펼치기" : "접기",
+      click: () => applyViewState(!folded, expanded, true),
+    },
+    {
+      label: "로그인 시 자동 시작",
+      type: "checkbox",
+      checked: preferences.launchAtLogin,
+      click: (item) => setLaunchAtLogin(item.checked),
+    },
+    { type: "separator" },
+    {
+      label: "종료",
+      click: () => app.quit(),
+    },
+  ]));
+}
+
+function createTray(): void {
+  if (tray) return;
+  try {
+    tray = new Tray(trayIcon());
+  } catch (error: unknown) {
+    console.error("Unable to create the Codex Notch tray icon", error);
+    return;
+  }
+  tray.setToolTip("Codex Notch");
+  tray.on("click", () => tray?.popUpContextMenu());
+  refreshTrayMenu();
 }
 
 async function openThread(threadId: string): Promise<void> {
@@ -242,46 +415,71 @@ function createWindow(): BrowserWindow {
   window.setAlwaysOnTop(true, TOPMOST_LEVEL);
   window.setMovable(false);
   window.setMenuBarVisibility(false);
+  appliedShapeFolded = null;
   applyWindowShape(window);
   window.loadFile(path.join(__dirname, "../renderer/index.html"));
   window.once("ready-to-show", () => {
+    if (userHidden) return;
     window.showInactive();
     enforceWindowPresence(true);
   });
-  window.on("hide", () => scheduleWindowRecovery(25, true));
+  window.on("hide", () => {
+    if (userHidden) return;
+    scheduleWindowRecovery(25);
+  });
   window.on("close", (event) => {
     if (quitting) return;
+    // Without a tray there would be no way back, so let the close finish.
+    if (!tray) {
+      quitting = true;
+      app.quit();
+      return;
+    }
     event.preventDefault();
-    scheduleWindowRecovery(0, true);
+    setNotchHidden(true);
   });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;
     scheduleWindowRecovery();
   });
   let rendererRecoveryPending = false;
+  let rendererRecoveryAttempts = 0;
+  let rendererRecoveryAbandoned = false;
   const recoverRenderer = (): void => {
     if (quitting || rendererRecoveryPending) return;
+    if (rendererRecoveryAttempts >= RENDERER_RETRY_LIMIT) {
+      if (!rendererRecoveryAbandoned) {
+        rendererRecoveryAbandoned = true;
+        console.error("Codex Notch stopped reloading the renderer after repeated failures");
+      }
+      return;
+    }
+    const delay = RENDERER_RETRY_DELAYS_MS[
+      Math.min(rendererRecoveryAttempts, RENDERER_RETRY_DELAYS_MS.length - 1)
+    ] ?? 250;
+    rendererRecoveryAttempts += 1;
     rendererRecoveryPending = true;
     setTimeout(() => {
       rendererRecoveryPending = false;
       if (quitting) return;
       if (window.isDestroyed()) scheduleWindowRecovery();
       else window.reload();
-    }, 250);
+    }, delay);
   };
+  window.webContents.on("did-finish-load", () => {
+    rendererRecoveryAttempts = 0;
+    rendererRecoveryAbandoned = false;
+    sendViewState(window);
+  });
   window.on("unresponsive", recoverRenderer);
   window.webContents.on("render-process-gone", recoverRenderer);
   return window;
 }
 
 function ensureWindow(forceRaise = false): BrowserWindow | null {
-  if (quitting || !app.isReady()) return null;
-  let created = false;
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    mainWindow = createWindow();
-    created = true;
-  }
-  enforceWindowPresence(forceRaise || created);
+  if (quitting || userHidden || !app.isReady()) return null;
+  if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
+  enforceWindowPresence(forceRaise);
   return mainWindow;
 }
 
@@ -290,11 +488,14 @@ if (!singleInstance) {
   app.quit();
 } else {
   app.setAppUserModelId("dev.codexnotch.windows");
-  app.commandLine.appendSwitch("disable-renderer-backgrounding");
 
   app.whenReady().then(() => {
+    preferences = loadPreferences();
+    folded = preferences.folded;
+    expanded = preferences.expanded;
+    if (preferences.launchAtLogin) configureLoginLaunch();
     mainWindow = createWindow();
-    configureLoginLaunch();
+    createTray();
     notifier = new NotchNotifier((threadId) => void openThread(threadId));
 
     codexService.on("snapshot", (snapshot: NotchSnapshot) => {
@@ -311,8 +512,8 @@ if (!singleInstance) {
     screen.on("display-added", () => reposition());
     screen.on("display-removed", () => reposition());
     screen.on("display-metrics-changed", () => reposition());
-    powerMonitor.on("resume", () => enforceWindowPresence(true));
-    powerMonitor.on("unlock-screen", () => enforceWindowPresence(true));
+    powerMonitor.on("resume", () => enforceWindowPresence());
+    powerMonitor.on("unlock-screen", () => enforceWindowPresence());
 
     ipcMain.handle("notch:get-snapshot", () => codexService.snapshot());
     ipcMain.handle("notch:get-models", (_event, force: unknown) =>
@@ -321,13 +522,10 @@ if (!singleInstance) {
       instructionController.submit(instructionRequest(value)));
     ipcMain.handle("notch:set-expanded", (_event, value: unknown) => {
       if (folded) return;
-      expanded = value === true;
-      reposition();
+      applyViewState(false, value === true, false);
     });
     ipcMain.handle("notch:set-folded", (_event, value: unknown) => {
-      folded = value === true;
-      if (folded) expanded = false;
-      reposition();
+      applyViewState(value === true, expanded, false);
     });
     ipcMain.handle("notch:open-thread", (_event, threadId: unknown) => {
       if (typeof threadId !== "string") throw new Error("Thread id must be a string");
@@ -362,12 +560,14 @@ if (!singleInstance) {
 
   app.on("second-instance", (_event, commandLine) => {
     void app.whenReady().then(() => {
+      userHidden = false;
+      refreshTrayMenu();
       ensureWindow(true);
       launchCodexCompanion(commandLine);
     });
   });
 
-  app.on("activate", () => ensureWindow(true));
+  app.on("activate", () => ensureWindow());
 
   app.on("before-quit", () => {
     quitting = true;
@@ -376,6 +576,8 @@ if (!singleInstance) {
     notifier = null;
     codexService.stop();
     instructionController.dispose();
+    tray?.destroy();
+    tray = null;
   });
 
   app.on("window-all-closed", () => scheduleWindowRecovery());

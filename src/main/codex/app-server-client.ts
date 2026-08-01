@@ -186,6 +186,39 @@ export function parseAppServerRateLimits(value: unknown): RateLimitView[] {
   return parseRateBucket(result.rateLimits ?? result.rate_limits);
 }
 
+const RATE_LIMIT_POLL_INTERVAL_MS = 5 * 60_000;
+const START_BACKOFF_STEPS_MS = [60_000, 120_000, 240_000, 480_000, 900_000] as const;
+const MAX_START_BACKOFF_MS = 900_000;
+
+function startBackoffMs(consecutiveFailures: number): number {
+  const step = Math.min(Math.max(consecutiveFailures, 1), START_BACKOFF_STEPS_MS.length) - 1;
+  return START_BACKOFF_STEPS_MS[step] ?? MAX_START_BACKOFF_MS;
+}
+
+// Spawned App Servers must never outlive this process, so every live child is
+// tracked here and killed from a single process-level exit hook.
+const liveChildren = new Set<ChildProcessWithoutNullStreams>();
+let exitHookInstalled = false;
+
+function killChild(child: ChildProcessWithoutNullStreams): void {
+  liveChildren.delete(child);
+  if (child.killed) return;
+  try {
+    child.kill();
+  } catch {
+    // The App Server may already be gone; cleanup is best-effort.
+  }
+}
+
+function trackChild(child: ChildProcessWithoutNullStreams): void {
+  liveChildren.add(child);
+  if (exitHookInstalled) return;
+  exitHookInstalled = true;
+  process.on("exit", () => {
+    for (const live of [...liveChildren]) killChild(live);
+  });
+}
+
 export class AppServerClient extends EventEmitter {
   #child: ChildProcessWithoutNullStreams | null = null;
   #lines: ReadlineInterface | null = null;
@@ -193,6 +226,8 @@ export class AppServerClient extends EventEmitter {
   #activeTurns = new Map<string, ActiveTurn>();
   #requestId = 0;
   #starting: Promise<void> | null = null;
+  #startFailures = 0;
+  #startBlockedUntil = 0;
   #rateTimer: NodeJS.Timeout | null = null;
   #rateRefreshPending = false;
   #disposed = false;
@@ -207,7 +242,10 @@ export class AppServerClient extends EventEmitter {
     return modelOptions(response);
   }
 
-  startRateLimitTelemetry(intervalMs = 60_000): void {
+  startRateLimitTelemetry(
+    intervalMs = RATE_LIMIT_POLL_INTERVAL_MS,
+    options: { skipInitialPoll?: boolean } = {},
+  ): void {
     if (this.#rateTimer || this.#disposed) return;
     const refresh = async (): Promise<void> => {
       if (this.#rateRefreshPending || this.#disposed) return;
@@ -222,7 +260,7 @@ export class AppServerClient extends EventEmitter {
         this.#rateRefreshPending = false;
       }
     };
-    void refresh();
+    if (!options.skipInitialPoll) void refresh();
     this.#rateTimer = setInterval(() => void refresh(), intervalMs);
   }
 
@@ -268,9 +306,21 @@ export class AppServerClient extends EventEmitter {
   async #ensureStarted(): Promise<void> {
     if (this.#child && !this.#child.killed) return;
     if (this.#starting) return this.#starting;
+    const waitMs = this.#startBlockedUntil - Date.now();
+    if (waitMs > 0) {
+      throw new Error(
+        `Codex App Server 연결에 반복 실패해 ${Math.ceil(waitMs / 1_000)}초 뒤에 다시 시도합니다.`,
+      );
+    }
     this.#starting = this.#start();
     try {
       await this.#starting;
+      this.#startFailures = 0;
+      this.#startBlockedUntil = 0;
+    } catch (error) {
+      this.#startFailures += 1;
+      this.#startBlockedUntil = Date.now() + startBackoffMs(this.#startFailures);
+      throw error;
     } finally {
       this.#starting = null;
     }
@@ -283,11 +333,13 @@ export class AppServerClient extends EventEmitter {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
+    trackChild(child);
     this.#child = child;
     this.#lines = readline.createInterface({ input: child.stdout });
     this.#lines.on("line", (line) => this.#onLine(line));
     child.once("error", (error) => this.#stop(error));
     child.once("close", (code) => {
+      liveChildren.delete(child);
       if (this.#child !== child) return;
       this.#stop(new Error(`Codex App Server가 종료되었습니다. (${code ?? "unknown"})`));
     });
@@ -295,11 +347,18 @@ export class AppServerClient extends EventEmitter {
       // App Server emits non-fatal diagnostics on stderr; JSON-RPC remains authoritative.
     });
 
-    await this.#request("initialize", {
-      clientInfo: { name: "codex_notch", title: "Codex Notch", version: "0.1.0" },
-      capabilities: { experimentalApi: false },
-    }, 30_000);
-    this.#send({ method: "initialized", params: {} });
+    try {
+      await this.#request("initialize", {
+        clientInfo: { name: "codex_notch", title: "Codex Notch", version: "0.1.0" },
+        capabilities: { experimentalApi: false },
+      }, 30_000);
+      this.#send({ method: "initialized", params: {} });
+    } catch (error) {
+      // A half-open child would keep #ensureStarted from ever restarting it.
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.#stop(failure);
+      throw failure;
+    }
   }
 
   #onLine(line: string): void {
@@ -398,6 +457,7 @@ export class AppServerClient extends EventEmitter {
 
   #stop(error: Error): void {
     const child = this.#child;
+    if (child) killChild(child);
     this.#child = null;
     this.#lines?.close();
     this.#lines = null;
@@ -406,7 +466,7 @@ export class AppServerClient extends EventEmitter {
       request.reject(error);
     }
     this.#pending.clear();
-    if (child && !child.killed) child.kill();
+    this.#activeTurns.clear();
     if (!this.#disposed) this.emit("transport-error", error);
   }
 }

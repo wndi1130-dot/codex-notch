@@ -98,6 +98,40 @@ test("shows only active or attention sessions", () => {
   assert.deepEqual(visible.map((entry) => entry.threadId), [activeId]);
 });
 
+test("retires stale active sessions and long-expired attention requests", () => {
+  const now = 1_900_000_000_000;
+  const freshId = "019fa63b-1fc7-7de1-9a2a-c2319008dec9";
+  const zombieId = "019fa68a-ee4f-73a2-afb2-35486aa2a567";
+  const attentionId = "019fa721-90da-78c2-9274-f2efa8cb69d6";
+  const abandonedId = "019fa646-5968-7f91-8d16-a902d5b038fb";
+  const request = (threadId: string, createdAt: number): AttentionRequest => ({
+    id: `approval-${threadId}`,
+    threadId,
+    kind: "permission",
+    label: "Permission required",
+    detail: null,
+    createdAt,
+  });
+
+  const resolved = resolveSessionAccess([
+    // A long single tool call can go 30 minutes without writing a record, so the
+    // active cutoff has to stay well clear of a healthy but quiet session.
+    session(freshId, "desktop", null, null, { updatedAt: now - 30 * 60_000 }),
+    session(zombieId, "desktop", null, null, { updatedAt: now - 50 * 60_000 }),
+    session(attentionId, "desktop", null, request(attentionId, now - 60 * 60_000), {
+      mode: "idle",
+      updatedAt: now - 60 * 60_000,
+    }),
+    session(abandonedId, "desktop", null, request(abandonedId, now - 25 * 60 * 60_000), {
+      mode: "idle",
+      updatedAt: now - 25 * 60 * 60_000,
+    }),
+  ]);
+
+  const visible = visibleSessions(resolved, now);
+  assert.deepEqual(visible.map((entry) => entry.threadId), [attentionId, freshId]);
+});
+
 test("keeps a subtask root beside a higher-priority active child", () => {
   const now = 1_900_000_000_000;
   const rootId = "019fa63b-1fc7-7de1-9a2a-c2319008dec9";

@@ -9,11 +9,13 @@ import type {
 } from "../../shared/contracts";
 import { AppServerClient, type AppServerTurnStatus } from "./app-server-client";
 import { CodexService, type CodexControlTarget } from "./codex-service";
+import { RateLimitCache, type RateLimitCacheStore } from "./rate-limit-cache";
 
 const ACTIVE_MODES = new Set<NotchMode>(["thinking", "working", "waiting"]);
 const SETTLE_MS = 1_500;
 const MAX_INSTRUCTION_LENGTH = 1_200;
 const MODEL_CACHE_MS = 5 * 60_000;
+const RATE_LIMIT_POLL_MS = 5 * 60_000;
 
 interface QueuedInstruction {
   request: InstructionRequest;
@@ -38,26 +40,46 @@ function statusFromTurn(status: AppServerTurnStatus): InstructionStatus {
 export class InstructionController extends EventEmitter {
   readonly #service: CodexService;
   readonly #client: AppServerClient;
+  readonly #rateCache: RateLimitCacheStore;
   readonly #queued = new Map<string, QueuedInstruction>();
   readonly #dispatching = new Set<string>();
+  readonly #runningThreads = new Set<string>();
   #models: ModelOption[] = [];
   #modelsAt = 0;
+  #telemetryStarted = false;
+  #lastError: string | null = null;
+  #lastThreadId: string | null = null;
 
-  constructor(service: CodexService, client = new AppServerClient()) {
+  constructor(
+    service: CodexService,
+    client = new AppServerClient(),
+    rateCache: RateLimitCacheStore = new RateLimitCache(),
+  ) {
     super();
     this.#service = service;
     this.#client = client;
+    this.#rateCache = rateCache;
     this.#service.on("snapshot", () => void this.#flush());
     this.#client.on("turn-status", (status: AppServerTurnStatus) => {
+      if (status.state === "running") this.#runningThreads.add(status.threadId);
+      else this.#runningThreads.delete(status.threadId);
+      this.#lastError = null;
       this.emit("status", statusFromTurn(status));
     });
     this.#client.on("rate-limits", (rateLimits: RateLimitView[]) => {
+      this.#lastError = null;
       this.#service.setLiveRateLimits(rateLimits);
     });
-    this.#client.startRateLimitTelemetry();
+    this.#client.on("rate-limit-error", (error: unknown) => {
+      this.#reportClientError("Codex 사용량을 확인하지 못했습니다", error);
+    });
+    this.#client.on("transport-error", (error: unknown) => {
+      this.#reportClientError("Codex App Server 연결이 끊겼습니다", error);
+    });
   }
 
   async models(force = false): Promise<ModelOption[]> {
+    this.#ensureTelemetry();
     if (!force && this.#models.length && Date.now() - this.#modelsAt < MODEL_CACHE_MS) {
       return this.#models;
     }
@@ -87,6 +109,7 @@ export class InstructionController extends EventEmitter {
         message: "이 세션은 로컬 미리보기 전용이라 지시를 보낼 수 없습니다.",
       };
     }
+    this.#lastThreadId = target.threadId;
     if (this.#queued.has(target.threadId) || this.#dispatching.has(target.threadId)) {
       return {
         accepted: false,
@@ -123,7 +146,45 @@ export class InstructionController extends EventEmitter {
 
   dispose(): void {
     this.#queued.clear();
+    this.#runningThreads.clear();
     this.#client.dispose();
+  }
+
+  // Telemetry spawns the App Server, so it waits for a real instruction need
+  // instead of running from construction.
+  #ensureTelemetry(): void {
+    if (this.#telemetryStarted) return;
+    this.#telemetryStarted = true;
+    this.#client.startRateLimitTelemetry(RATE_LIMIT_POLL_MS, {
+      skipInitialPoll: this.#hasUnexpiredCachedRateLimits(),
+    });
+  }
+
+  #hasUnexpiredCachedRateLimits(now = Date.now()): boolean {
+    const cached = this.#rateCache.load();
+    if (!cached) return false;
+    return cached.rateLimits.some((rate) => rate.resetsAt !== null && rate.resetsAt > now);
+  }
+
+  #reportClientError(scope: string, error: unknown): void {
+    const detail = error instanceof Error ? error.message : String(error);
+    const message = `${scope}: ${detail}`;
+    if (message === this.#lastError) return;
+    this.#lastError = message;
+    const threadIds = this.#runningThreads.size
+      ? [...this.#runningThreads]
+      : [this.#lastThreadId];
+    this.#runningThreads.clear();
+    for (const threadId of threadIds) {
+      this.emit("status", {
+        threadId,
+        state: "error",
+        message,
+        model: null,
+        effort: null,
+        updatedAt: Date.now(),
+      } satisfies InstructionStatus);
+    }
   }
 
   async #flush(): Promise<void> {

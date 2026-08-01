@@ -6,7 +6,8 @@ import test from "node:test";
 import { InstructionController, shouldQueueInstruction } from "../src/main/codex/instruction-controller";
 import type { AppServerClient, StartInstructionOptions } from "../src/main/codex/app-server-client";
 import type { CodexService, CodexControlTarget } from "../src/main/codex/codex-service";
-import type { ModelOption } from "../src/shared/contracts";
+import type { CachedRateLimits, RateLimitCacheStore } from "../src/main/codex/rate-limit-cache";
+import type { InstructionStatus, ModelOption } from "../src/shared/contracts";
 
 function target(overrides: Partial<CodexControlTarget> = {}): CodexControlTarget {
   return {
@@ -19,6 +20,20 @@ function target(overrides: Partial<CodexControlTarget> = {}): CodexControlTarget
     updatedAt: 1_000,
     ...overrides,
   };
+}
+
+function rateCache(cached: CachedRateLimits | null = null): RateLimitCacheStore {
+  return { load: () => cached, save: () => {} };
+}
+
+function models(): ModelOption[] {
+  return [{
+    id: "gpt-5.6-sol",
+    displayName: "GPT-5.6-Sol",
+    isDefault: true,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [{ id: "medium", description: null }],
+  }];
 }
 
 test("queues instructions while a session is active or its rollout is still settling", () => {
@@ -49,13 +64,7 @@ test("dispatches a completed session directly to the selected Codex thread", asy
     startRateLimitTelemetry(): void {}
 
     async listModels(): Promise<ModelOption[]> {
-      return [{
-        id: "gpt-5.6-sol",
-        displayName: "GPT-5.6-Sol",
-        isDefault: true,
-        defaultReasoningEffort: "medium",
-        supportedReasoningEfforts: [{ id: "medium", description: null }],
-      }];
+      return models();
     }
 
     async startInstruction(options: StartInstructionOptions): Promise<void> {
@@ -70,6 +79,7 @@ test("dispatches a completed session directly to the selected Codex thread", asy
   const controller = new InstructionController(
     service as unknown as CodexService,
     client as unknown as AppServerClient,
+    rateCache(),
   );
   const result = await controller.submit({
     sessionId: target().sessionId,
@@ -87,6 +97,81 @@ test("dispatches a completed session directly to the selected Codex thread", asy
   assert.equal(client.calls.length, 1);
   assert.equal(client.calls[0]?.threadId, target().threadId);
   assert.equal(client.calls[0]?.text, "완료된 작업을 이어서 테스트해줘");
+  controller.dispose();
+});
+
+test("starts rate-limit telemetry only once a model list is requested", async () => {
+  class TelemetryClient extends EventEmitter {
+    readonly telemetry: Array<{ intervalMs: number; skipInitialPoll: boolean }> = [];
+
+    startRateLimitTelemetry(intervalMs: number, options: { skipInitialPoll?: boolean } = {}): void {
+      this.telemetry.push({ intervalMs, skipInitialPoll: options.skipInitialPoll === true });
+    }
+
+    async listModels(): Promise<ModelOption[]> {
+      return models();
+    }
+
+    dispose(): void {}
+  }
+
+  const now = Date.now();
+  const client = new TelemetryClient();
+  const controller = new InstructionController(
+    new EventEmitter() as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache({
+      observedAt: now,
+      rateLimits: [{
+        id: "codex:weekly",
+        label: "Codex · weekly",
+        usedPercent: 20,
+        remainingPercent: 80,
+        resetsAt: now + 60 * 60_000,
+        windowMinutes: 10_080,
+      }],
+    }),
+  );
+
+  assert.equal(client.telemetry.length, 0);
+  await controller.models();
+  assert.deepEqual(client.telemetry, [{ intervalMs: 300_000, skipInitialPoll: true }]);
+  await controller.models(true);
+  assert.equal(client.telemetry.length, 1);
+  controller.dispose();
+});
+
+test("reports app server transport failures once on the instruction status stream", () => {
+  class FakeClient extends EventEmitter {
+    startRateLimitTelemetry(): void {}
+
+    dispose(): void {}
+  }
+
+  const client = new FakeClient();
+  const controller = new InstructionController(
+    new EventEmitter() as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+  );
+  const statuses: InstructionStatus[] = [];
+  controller.on("status", (status: InstructionStatus) => statuses.push(status));
+
+  client.emit("turn-status", {
+    threadId: target().threadId,
+    state: "running",
+    message: "지시를 Codex에 전달했습니다.",
+    model: "gpt-5.6-sol",
+    effort: "medium",
+  });
+  const failure = new Error("Codex App Server가 종료되었습니다. (1)");
+  client.emit("transport-error", failure);
+  client.emit("transport-error", failure);
+
+  assert.equal(statuses.length, 2);
+  assert.equal(statuses[1]?.threadId, target().threadId);
+  assert.equal(statuses[1]?.state, "error");
+  assert.match(statuses[1]?.message ?? "", /Codex App Server 연결이 끊겼습니다/);
   controller.dispose();
 });
 

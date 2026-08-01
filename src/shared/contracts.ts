@@ -128,6 +128,11 @@ export interface InstructionResult {
   message: string;
 }
 
+export interface NotchViewState {
+  folded: boolean;
+  expanded: boolean;
+}
+
 export interface InstructionStatus {
   threadId: string | null;
   state: InstructionState;
@@ -145,6 +150,7 @@ export interface CodexNotchApi {
   onInstructionStatus(listener: (status: InstructionStatus) => void): () => void;
   toggleExpanded(expanded: boolean): Promise<void>;
   toggleFolded(folded: boolean): Promise<void>;
+  onViewState(listener: (state: NotchViewState) => void): () => void;
   openThread(threadId: string): Promise<void>;
   openArtifact(path: string): Promise<ArtifactActionResult>;
   revealArtifact(path: string): Promise<ArtifactActionResult>;

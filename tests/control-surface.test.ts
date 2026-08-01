@@ -79,7 +79,7 @@ test("ships live model, EFFORT, and simple-instruction controls", async () => {
   assert.match(html, /<label class="eyebrow instruction-label" for="instruction-input">간단 지시<\/label>/);
   assert.match(renderer, /codexNotch\.getModels\(force\)/);
   assert.match(renderer, /MODEL_REFRESH_MS = 60_000/);
-  assert.match(renderer, /setInterval\(\(\) => void refreshModels\(true\), MODEL_REFRESH_MS\)/);
+  assert.match(renderer, /setInterval\(\(\) => void refreshModels\(false\), MODEL_REFRESH_MS\)/);
   assert.match(renderer, /currentModelLabel\(displaySession\)/);
   assert.match(renderer, /return snapshot\.rateLimits\.find\(isWeeklyRate\) \?\? null/);
   assert.match(renderer, /"주간 활동량"/);
@@ -128,6 +128,37 @@ test("groups compact read-only subtasks beneath their main task", async () => {
   assert.match(renderer, /setHidden\(elements\.instructionForm, subtaskOnlyView\)/);
   assert.match(styles, /\.subtask-row\s*\{[\s\S]*height:\s*25px/);
   assert.match(styles, /\.subtask-summary\s*\{[\s\S]*text-overflow:\s*ellipsis/);
+});
+
+test("lets the user dismiss the notch and opt into login startup", async () => {
+  const projectRoot = path.resolve(__dirname, "..");
+  const [main, preload] = await Promise.all([
+    readFile(path.join(projectRoot, "src", "main", "main.js"), "utf8"),
+    readFile(path.join(projectRoot, "src", "main", "preload.js"), "utf8"),
+  ]);
+
+  assert.match(main, /new \w+\.Tray\(/);
+  assert.match(main, /Menu\.buildFromTemplate\(/);
+  assert.match(main, /label: "로그인 시 자동 시작"/);
+  assert.match(main, /label: "종료"/);
+  assert.match(main, /event\.preventDefault\(\);\s*setNotchHidden\(true\)/);
+  assert.match(main, /window\.on\("hide",[\s\S]{0,80}userHidden/);
+  assert.match(main, /PREFERENCES_FILE = "notch-preferences\.json"/);
+  assert.match(main, /launchAtLogin: false/);
+  assert.match(main, /preferences\.launchAtLogin\)\s+configureLoginLaunch\(\)/);
+  assert.match(main, /openAtLogin: false/);
+  assert.match(main, /"DELETE",[\s\S]{0,40}WINDOWS_RUN_KEY/);
+  assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window\)/);
+  assert.match(main, /MOVE_TOP_COOLDOWN_MS = 60_000/);
+  assert.match(main, /BOUNDS_TOLERANCE_PX = 2/);
+  assert.match(main, /appliedShapeFolded === folded\)\s+return/);
+  assert.match(main, /WINDOW_GUARD_INTERVAL_MS = 5_000/);
+  assert.match(main, /RENDERER_RETRY_DELAYS_MS = \[250, 1_000, 4_000\]/);
+  assert.match(main, /RENDERER_RETRY_LIMIT = 5/);
+  assert.match(main, /powerMonitor\.on\("resume", \(\) => enforceWindowPresence\(\)\)/);
+  assert.match(main, /"notch:view-state"/);
+  assert.doesNotMatch(main, /disable-renderer-backgrounding/);
+  assert.match(preload, /"notch:view-state"/);
 });
 
 test("keeps real session names in main rows and fits the stats card", async () => {

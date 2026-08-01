@@ -61,6 +61,8 @@ const elements = {
   instructionStatus: document.querySelector<HTMLElement>("#instruction-status")!,
   controlSummary: document.querySelector<HTMLElement>("#control-summary")!,
   quitButton: document.querySelector<HTMLButtonElement>("#quit-button")!,
+  liveRegion: document.querySelector<HTMLElement>("#live-region")!,
+  alertRegion: document.querySelector<HTMLElement>("#alert-region")!,
 };
 
 const SESSION_COLORS: Record<SessionProgress["mode"], string> = {
@@ -169,6 +171,15 @@ const ACTIVITY_TERM_LABELS: Array<[RegExp, string]> = [
   [/detailed drawer/giu, "상세창"],
 ];
 
+const LIVE_MODE_MESSAGES: Record<NotchSnapshot["mode"], string> = {
+  idle: "Codex 작업 대기 중입니다.",
+  thinking: "Codex가 생각 중입니다.",
+  working: "Codex가 작업 중입니다.",
+  waiting: "Codex가 대기 중입니다.",
+  complete: "Codex 작업이 완료되었습니다.",
+  error: "Codex 작업이 중단되었습니다.",
+};
+
 const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   none: "",
   question: "질문",
@@ -192,6 +203,14 @@ let planRenderKey = "";
 let ratesRenderKey = "";
 let artifactsRenderKey = "";
 let contentFitRenderKey = "";
+let snapshotSignature = "";
+let artifactsNewestUpdatedAt = 0;
+let liveAnnouncedAt = 0;
+let liveAnnounceTimer = 0;
+let pendingAnnouncement: { message: string; level: "status" | "alert" } | null = null;
+let lastAnnouncedMessage = "";
+let lastAnnouncedMode: NotchSnapshot["mode"] | null = null;
+let lastAnnouncedAttention: AttentionKind | null = null;
 let modelPopoverOpen = false;
 let modelsLoading = true;
 let modelsRefreshing = false;
@@ -208,6 +227,8 @@ let artifactAction: {
 
 const FOLD_ANIMATION_MS = 280;
 const MODEL_REFRESH_MS = 60_000;
+const MINUTE_TEXT_REFRESH_MS = 60_000;
+const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
 const LIQUID_WAVE_PATTERN_COUNT = 4;
 const LIQUID_MAX_MOTION_SESSIONS = 8;
 const BASE_PHASE_FONT_SIZE = 12;
@@ -236,6 +257,65 @@ function setAriaLabel(element: HTMLElement, value: string): void {
 
 function setHidden(element: HTMLElement, hidden: boolean): void {
   if (element.hidden !== hidden) element.hidden = hidden;
+}
+
+function setData(element: HTMLElement, key: string, value: string): void {
+  if (element.dataset[key] !== value) element.dataset[key] = value;
+}
+
+function setCssVar(element: HTMLElement, name: string, value: string): void {
+  if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
+}
+
+function writeAnnouncement(message: string, level: "status" | "alert"): void {
+  liveAnnouncedAt = Date.now();
+  lastAnnouncedMessage = message;
+  setText(level === "alert" ? elements.liveRegion : elements.alertRegion, "");
+  setText(level === "alert" ? elements.alertRegion : elements.liveRegion, message);
+}
+
+// Screen readers only hear state transitions, never the ticking clock, and the
+// newest pending message waits out the throttle instead of stacking up.
+function announce(message: string, level: "status" | "alert" = "status"): void {
+  // Compare against what the listener will hear next, not against what was last
+  // spoken. A queued message that is superseded before the throttle expires has
+  // to be replaced, otherwise the reader announces a state the notch already left.
+  const nextHeard = pendingAnnouncement?.message ?? lastAnnouncedMessage;
+  if (!message || message === nextHeard) return;
+  const remainingMs = LIVE_ANNOUNCE_MIN_INTERVAL_MS - (Date.now() - liveAnnouncedAt);
+  if (remainingMs <= 0) {
+    window.clearTimeout(liveAnnounceTimer);
+    liveAnnounceTimer = 0;
+    pendingAnnouncement = null;
+    writeAnnouncement(message, level);
+    return;
+  }
+  pendingAnnouncement = { message, level };
+  if (liveAnnounceTimer) return;
+  liveAnnounceTimer = window.setTimeout(() => {
+    liveAnnounceTimer = 0;
+    const queued = pendingAnnouncement;
+    pendingAnnouncement = null;
+    if (queued) writeAnnouncement(queued.message, queued.level);
+  }, remainingMs);
+}
+
+function announceStateTransition(mode: NotchSnapshot["mode"], attentionKind: AttentionKind): void {
+  const seeded = lastAnnouncedMode !== null;
+  const modeChanged = mode !== lastAnnouncedMode;
+  const attentionChanged = attentionKind !== lastAnnouncedAttention;
+  lastAnnouncedMode = mode;
+  lastAnnouncedAttention = attentionKind;
+  if (!seeded) return;
+  if (attentionChanged && attentionKind !== "none") {
+    announce(`${ATTENTION_KIND_LABELS[attentionKind]} 응답이 필요합니다.`, "alert");
+    return;
+  }
+  if (attentionChanged) {
+    announce("응답 요청이 해소되었습니다.");
+    return;
+  }
+  if (modeChanged) announce(LIVE_MODE_MESSAGES[mode]);
 }
 
 function localizePhase(value: string): string {
@@ -546,7 +626,7 @@ function renderControls(session: SessionProgress | null): void {
               ? "진행 중이면 완료 후 같은 Codex 작업의 다음 턴으로 예약됩니다."
               : "선택한 Codex 작업의 다음 턴으로 바로 전송됩니다.");
   setText(elements.instructionStatus, message);
-  elements.instructionStatus.dataset.state = status?.state ?? (modelLoadError ? "error" : "idle");
+  setData(elements.instructionStatus, "state", status?.state ?? (modelLoadError ? "error" : "idle"));
 
   if (controlsLocked) modelPopoverOpen = false;
   setHidden(elements.modelPopover, !modelPopoverOpen);
@@ -620,7 +700,14 @@ function createSessionRow(session: SessionProgress, children: SessionProgress[] 
   const phaseLabel = children.length
     ? `${accessLabel} · 하위 작업: ${activityLabel}`
     : `${accessLabel} · ${activityLabel}`;
-  phase.textContent = `${phaseLabel} · ${formatSessionTime(representative)}`;
+  phase.textContent = `${phaseLabel} · `;
+  // The elapsed time lives in its own node so the fast path can refresh it
+  // without rebuilding the row.
+  const time = document.createElement("span");
+  time.className = "session-time";
+  time.dataset.threadId = representative.threadId;
+  time.textContent = formatSessionTime(representative);
+  phase.append(time);
   phase.title = cleanDisplayText(representative.attention?.detail ?? representative.detail) || activityLabel;
   copy.append(title, phase);
 
@@ -743,6 +830,14 @@ function groupedSessions(): {
   };
 }
 
+function updateSessionTimes(): void {
+  const sessionsById = new Map(snapshot.sessions.map((session) => [session.threadId, session]));
+  for (const time of elements.sessionsList.querySelectorAll<HTMLElement>(".session-time")) {
+    const session = time.dataset.threadId ? sessionsById.get(time.dataset.threadId) : null;
+    if (session) setText(time, formatSessionTime(session));
+  }
+}
+
 function renderSessions(): void {
   const nextKey = JSON.stringify([
     selectedSessionId ?? snapshot.primarySessionId,
@@ -766,12 +861,7 @@ function renderSessions(): void {
   ]);
 
   if (nextKey === sessionsRenderKey) {
-    const sessionsById = new Map(snapshot.sessions.map((session) => [session.threadId, session]));
-    for (const row of elements.sessionsList.querySelectorAll<HTMLElement>(".session-row")) {
-      const session = row.dataset.threadId ? sessionsById.get(row.dataset.threadId) : null;
-      const time = row.querySelector<HTMLElement>(".session-time");
-      if (session && time) setText(time, formatSessionTime(session));
-    }
+    updateSessionTimes();
     return;
   }
 
@@ -849,6 +939,7 @@ function renderArtifacts(
   if (!hasArtifacts || !sessionId) {
     if (elements.artifactsList.childElementCount) elements.artifactsList.replaceChildren();
     artifactsRenderKey = "";
+    artifactsNewestUpdatedAt = 0;
     return;
   }
 
@@ -857,9 +948,10 @@ function renderArtifacts(
     : null;
   if (artifactAction && !activeAction && artifactAction.until <= Date.now()) artifactAction = null;
   const newest = sorted[0]!;
+  artifactsNewestUpdatedAt = newest.updatedAt;
   setText(elements.artifactsCount, `${sorted.length}개`);
   setText(elements.artifactsStatus, activeAction?.message ?? formatArtifactAge(newest.updatedAt));
-  elements.artifactsCard.dataset.state = activeAction?.state ?? "idle";
+  setData(elements.artifactsCard, "state", activeAction?.state ?? "idle");
 
   const nextKey = JSON.stringify([
     sessionId,
@@ -981,15 +1073,15 @@ function liquidMotionProfile(activeSessions: number): {
 function setLiquidMotionProfile(activeSessions: number): number {
   const profile = liquidMotionProfile(activeSessions);
   const cssNumber = (value: number): string => String(Number(value.toFixed(3)));
-  elements.limitRing.style.setProperty("--liquid-slosh-duration", `${profile.durationMs}ms`);
-  elements.limitRing.style.setProperty("--slosh-x", `${cssNumber(profile.x)}px`);
-  elements.limitRing.style.setProperty("--slosh-x-neg", `${cssNumber(-profile.x)}px`);
-  elements.limitRing.style.setProperty("--slosh-y", `${cssNumber(profile.y)}px`);
-  elements.limitRing.style.setProperty("--slosh-y-neg", `${cssNumber(-profile.y)}px`);
-  elements.limitRing.style.setProperty("--slosh-tilt", `${cssNumber(profile.tilt)}deg`);
-  elements.limitRing.style.setProperty("--slosh-tilt-neg", `${cssNumber(-profile.tilt)}deg`);
-  elements.limitRing.style.setProperty("--slosh-stretch", cssNumber(profile.stretch));
-  elements.limitRing.style.setProperty("--slosh-compress", cssNumber(profile.compress));
+  setCssVar(elements.limitRing, "--liquid-slosh-duration", `${profile.durationMs}ms`);
+  setCssVar(elements.limitRing, "--slosh-x", `${cssNumber(profile.x)}px`);
+  setCssVar(elements.limitRing, "--slosh-x-neg", `${cssNumber(-profile.x)}px`);
+  setCssVar(elements.limitRing, "--slosh-y", `${cssNumber(profile.y)}px`);
+  setCssVar(elements.limitRing, "--slosh-y-neg", `${cssNumber(-profile.y)}px`);
+  setCssVar(elements.limitRing, "--slosh-tilt", `${cssNumber(profile.tilt)}deg`);
+  setCssVar(elements.limitRing, "--slosh-tilt-neg", `${cssNumber(-profile.tilt)}deg`);
+  setCssVar(elements.limitRing, "--slosh-stretch", cssNumber(profile.stretch));
+  setCssVar(elements.limitRing, "--slosh-compress", cssNumber(profile.compress));
   return profile.durationMs;
 }
 
@@ -1024,16 +1116,16 @@ function updateLiquidMotion(activeSessions: number): void {
   const nextCount = Math.max(0, Math.floor(activeSessions));
   const countChanged = nextCount !== liquidMotionSessionCount;
   liquidMotionSessionCount = nextCount;
-  elements.limitRing.dataset.activeSessions = String(nextCount);
+  setData(elements.limitRing, "activeSessions", String(nextCount));
 
   if (nextCount === 0) {
-    elements.limitRing.dataset.liquidMotion = "idle";
+    setData(elements.limitRing, "liquidMotion", "idle");
     stopLiquidSlosh();
     return;
   }
 
-  elements.limitRing.dataset.liquidMotion = "active";
-  elements.limitRing.dataset.liquidIntensity = String(Math.min(nextCount, LIQUID_MAX_MOTION_SESSIONS));
+  setData(elements.limitRing, "liquidMotion", "active");
+  setData(elements.limitRing, "liquidIntensity", String(Math.min(nextCount, LIQUID_MAX_MOTION_SESSIONS)));
   setLiquidMotionProfile(nextCount);
   if (countChanged || liquidSloshTimer === 0) triggerLiquidSlosh();
 }
@@ -1048,44 +1140,75 @@ function activeLiquidSessionCount(): number {
 
 function updateLiquidUsage(remaining: number | null): void {
   if (remaining === null) {
-    elements.limitRing.dataset.hasRate = "false";
-    elements.limitRing.dataset.liquidEmpty = "true";
-    elements.limitRing.style.setProperty("--liquid-level", "0%");
+    setData(elements.limitRing, "hasRate", "false");
+    setData(elements.limitRing, "liquidEmpty", "true");
+    setCssVar(elements.limitRing, "--liquid-level", "0%");
     return;
   }
 
   const level = Math.max(0, Math.min(100, remaining));
-  elements.limitRing.dataset.hasRate = "true";
-  elements.limitRing.dataset.liquidEmpty = String(level <= 0.01);
-  elements.limitRing.style.setProperty("--liquid-level", `${level}%`);
+  setData(elements.limitRing, "hasRate", "true");
+  setData(elements.limitRing, "liquidEmpty", String(level <= 0.01));
+  setCssVar(elements.limitRing, "--liquid-level", `${level}%`);
 }
 
 function rateColor(remaining: number): string {
   return usagePalette(remaining).color;
 }
 
+function rateValueText(rate: RateLimitView): string {
+  if (!rate.resetsAt) return `${Math.round(rate.remainingPercent)}% 남음`;
+  const reset = formatReset(rate);
+  return `${Math.round(rate.remainingPercent)}% 남음 · ${reset}${reset === "충전 중" ? "" : " 후 충전"}`;
+}
+
+// The reset countdown is the only minute-scale text in the card, so it is
+// refreshed in place instead of keeping a minute bucket in the render key.
+function updateRateResetTexts(): void {
+  const ratesById = new Map(snapshot.rateLimits.map((rate) => [rate.id, rate]));
+  for (const item of elements.rateList.querySelectorAll<HTMLElement>(".rate-item")) {
+    const rate = item.dataset.rateId ? ratesById.get(item.dataset.rateId) : null;
+    const value = item.querySelector<HTMLElement>(".rate-value");
+    if (!rate || !value) continue;
+    const text = rateValueText(rate);
+    setText(value, text);
+    setTitle(value, text);
+  }
+}
+
+function refreshMinuteTexts(): void {
+  if (folded && !foldTransition) return;
+  updateRateResetTexts();
+  if (!artifactsNewestUpdatedAt || artifactAction) return;
+  setText(elements.artifactsStatus, formatArtifactAge(artifactsNewestUpdatedAt));
+}
+
 function renderRates(): void {
   const visibleRates = [...snapshot.rateLimits]
     .sort((left, right) => Number(isWeeklyRate(right)) - Number(isWeeklyRate(left)))
     .slice(0, 2);
-  const nextKey = JSON.stringify([
-    Math.floor(Date.now() / 60_000),
+  const nextKey = JSON.stringify(
     visibleRates.map((rate) => [rate.id, rate.label, rate.remainingPercent, rate.resetsAt]),
-  ]);
-  if (nextKey === ratesRenderKey) return;
+  );
+  if (nextKey === ratesRenderKey) {
+    // The key deliberately omits the clock so an unchanged limit does not rebuild
+    // the list every minute. The countdown text still has to catch up after the
+    // drawer was folded, since the minute ticker is paused while folded.
+    updateRateResetTexts();
+    return;
+  }
 
   elements.rateList.replaceChildren();
   for (const rate of visibleRates) {
     const item = document.createElement("div");
     item.className = "rate-item";
+    item.dataset.rateId = rate.id;
     const label = document.createElement("span");
     label.textContent = ratePeriodLabel(rate);
     label.title = rate.label;
     const value = document.createElement("span");
-    const reset = formatReset(rate);
-    value.textContent = rate.resetsAt
-      ? `${Math.round(rate.remainingPercent)}% 남음 · ${reset}${reset === "충전 중" ? "" : " 후 충전"}`
-      : `${Math.round(rate.remainingPercent)}% 남음`;
+    value.className = "rate-value";
+    value.textContent = rateValueText(rate);
     value.title = value.textContent;
     const track = document.createElement("div");
     track.className = "rate-track";
@@ -1120,11 +1243,20 @@ function render(): void {
   if (document.body.dataset.mode !== displayMode) document.body.dataset.mode = displayMode;
   const attentionKind = currentAttentionKind(attention);
   if (document.body.dataset.attention !== attentionKind) document.body.dataset.attention = attentionKind;
+  announceStateTransition(displayMode, attentionKind);
   document.body.classList.toggle("expanded", expanded);
   document.body.classList.toggle("folded", folded);
   document.body.classList.toggle("subtask-only", subtaskOnlyView);
   setAriaLabel(elements.foldToggle, folded ? "노치 펼치기" : "노치 숨기기");
   elements.foldToggle.disabled = foldTransition;
+
+  // A folded notch only shows the 14px sliver, so the drawn state above (the
+  // attention glow and the fold control) is kept while the sorts, render keys,
+  // and the slosh chain below are parked until the notch opens again.
+  if (folded && !foldTransition) {
+    updateLiquidMotion(0);
+    return;
+  }
 
   setText(elements.sessionCount, String(snapshot.sessions.length));
   const rawPhase = cleanDisplayText(
@@ -1168,7 +1300,7 @@ function render(): void {
 
   setHidden(elements.attentionChip, !attention);
   setText(elements.attentionChip, attention ? ATTENTION_KIND_LABELS[attention.kind] : "");
-  setAriaLabel(elements.activityToggle, attention
+  setAriaLabel(elements.statusCore, attention
     ? attention.openThreadId
       ? `${ATTENTION_KIND_LABELS[attention.kind]}. Codex 작업 열기.`
       : `${ATTENTION_KIND_LABELS[attention.kind]}. 로컬 미리보기 전용.`
@@ -1182,10 +1314,10 @@ function render(): void {
   setText(elements.limitValue, rate ? `${Math.round(remaining)}%` : "");
   const usage = rate ? usagePalette(remaining) : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
   const usageProgress = `${Math.max(0, Math.min(100, remaining))}%`;
-  elements.limitRing.style.setProperty("--usage-progress", usageProgress);
-  elements.limitRing.style.setProperty("--usage-color", usage.color);
-  elements.limitRing.style.setProperty("--usage-rgb", usage.rgb);
-  elements.limitRing.dataset.usageBand = usage.band;
+  setCssVar(elements.limitRing, "--usage-progress", usageProgress);
+  setCssVar(elements.limitRing, "--usage-color", usage.color);
+  setCssVar(elements.limitRing, "--usage-rgb", usage.rgb);
+  setData(elements.limitRing, "usageBand", usage.band);
   updateLiquidUsage(rate ? remaining : null);
   const liquidActiveSessions = rate && remaining > 0.01 ? activeLiquidSessionCount() : 0;
   updateLiquidMotion(liquidActiveSessions);
@@ -1252,6 +1384,24 @@ function render(): void {
     contentFitRenderKey = nextContentFitKey;
     scheduleContentFit();
   }
+}
+
+// Only elapsedMs and updatedAt move on an otherwise unchanged tick, so they are
+// left out of the gate that decides between a render and a clock refresh.
+function snapshotContentSignature(value: NotchSnapshot): string {
+  return JSON.stringify({ ...value, elapsedMs: 0, updatedAt: 0 });
+}
+
+function refreshElapsedTexts(): void {
+  if (folded && !foldTransition) return;
+  if (artifactAction && artifactAction.until <= Date.now()) {
+    scheduleRender();
+    return;
+  }
+  const displaySession = currentDisplaySession();
+  const displayElapsedMs = displaySession ? sessionElapsedMs(displaySession) : snapshot.elapsedMs;
+  setText(elements.elapsed, formatDuration(displayElapsedMs));
+  updateSessionTimes();
 }
 
 function scheduleRender(): void {
@@ -1323,7 +1473,9 @@ elements.sessionsToggle.addEventListener("click", (event) => {
 });
 elements.foldToggle.addEventListener("click", () => void setFolded(!folded));
 elements.activityToggle.addEventListener("click", activateActivitySurface);
-elements.activityToggle.addEventListener("keydown", (event) => {
+// The keyboard control is #status-core; the surrounding surface is a mouse-only
+// convenience target so no button ends up nested inside another one.
+elements.statusCore.addEventListener("keydown", (event) => {
   if (event.key !== "Enter" && event.key !== " ") return;
   event.preventDefault();
   activateActivitySurface();
@@ -1413,7 +1565,14 @@ window.addEventListener("keydown", (event) => {
 window.addEventListener("resize", scheduleContentFit);
 
 window.codexNotch.onSnapshot((next) => {
+  const signature = snapshotContentSignature(next);
+  const elapsedOnly = signature === snapshotSignature;
   snapshot = next;
+  snapshotSignature = signature;
+  if (elapsedOnly) {
+    refreshElapsedTexts();
+    return;
+  }
   scheduleRender();
 });
 
@@ -1423,9 +1582,11 @@ window.codexNotch.onInstructionStatus((status) => {
 });
 
 void refreshModels();
-window.setInterval(() => void refreshModels(true), MODEL_REFRESH_MS);
+window.setInterval(() => void refreshModels(false), MODEL_REFRESH_MS);
+window.setInterval(refreshMinuteTexts, MINUTE_TEXT_REFRESH_MS);
 
 void window.codexNotch.getSnapshot().then((initial) => {
   snapshot = initial;
+  snapshotSignature = snapshotContentSignature(initial);
   render();
 });

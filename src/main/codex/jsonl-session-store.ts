@@ -5,6 +5,7 @@ import path from "node:path";
 import type {
   ArtifactView,
   AttentionRequest,
+  DiffSummary,
   PlanStep,
   RateLimitView,
   SessionProgress,
@@ -19,6 +20,11 @@ const HEAD_BYTES = 256 * 1024;
 const RECENT_DAY_COUNT = 3;
 const COMPLETE_HOLD_MS = 8_000;
 const MAX_LIVE_ARTIFACT_SESSIONS = 8;
+const MAX_SESSION_ARTIFACTS = 20;
+const MAX_APPEND_BYTES = MAX_TAIL_BYTES;
+const ACTIVE_POLL_INTERVAL_MS = 1_000;
+const ATTENTION_POLL_INTERVAL_MS = 2_000;
+const IDLE_POLL_INTERVAL_MS = 5_000;
 
 interface JsonlEnvelope {
   timestamp?: string;
@@ -35,6 +41,10 @@ interface CachedSession extends ParsedSession {
   filePath: string;
   modifiedAt: number;
   size: number;
+  createdAt: number;
+  /** Byte offset of the first line that has not been folded into parseState yet. */
+  parsedBytes: number;
+  parseState: ParseState;
 }
 
 export interface StoredSessionTarget {
@@ -46,6 +56,7 @@ interface FileCandidate {
   filePath: string;
   modifiedAt: number;
   size: number;
+  createdAt: number;
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -319,43 +330,61 @@ function toolCallInput(payload: Record<string, unknown>): string {
   return asString(payload.input) ?? asString(payload.arguments) ?? "";
 }
 
-export function parseSessionJsonl(options: {
-  content: string;
+interface ParseState {
   filePath: string;
   modifiedAt: number;
-  now?: number;
-}): ParsedSession {
-  const now = options.now ?? Date.now();
-  const pendingCalls = new Map<string, AttentionRequest | null>();
-  let latestReasoningDetail: string | null = null;
-  const fallbackId = threadIdFromPath(options.filePath);
-  const session: SessionProgress = {
-    threadId: fallbackId,
-    title: "Codex session",
-    cwdLabel: "Codex",
-    mode: "idle",
-    phase: "Ready",
-    detail: "Waiting for Codex activity",
-    model: null,
-    effort: null,
-    startedAt: null,
-    updatedAt: options.modifiedAt,
-    completedAt: null,
-    plan: [],
-    diff: { ...EMPTY_DIFF },
-    artifacts: [],
-    attention: null,
-    origin: "unknown",
-    parentThreadId: null,
-    access: "localOnly",
-    openThreadId: null,
+  session: SessionProgress;
+  rateLimits: RateLimitView[];
+  legacyDiff: DiffSummary;
+  hasCompletedPatch: boolean;
+  changedFiles: Set<string>;
+  artifactCandidates: Map<string, ArtifactView>;
+  pendingCalls: Map<string, AttentionRequest | null>;
+  latestReasoningDetail: string | null;
+  sessionCwd: string | null;
+}
+
+function createParseState(filePath: string, modifiedAt: number): ParseState {
+  return {
+    filePath,
+    modifiedAt,
+    session: {
+      threadId: threadIdFromPath(filePath),
+      title: "Codex session",
+      cwdLabel: "Codex",
+      mode: "idle",
+      phase: "Ready",
+      detail: "Waiting for Codex activity",
+      model: null,
+      effort: null,
+      startedAt: null,
+      updatedAt: modifiedAt,
+      completedAt: null,
+      plan: [],
+      diff: { ...EMPTY_DIFF },
+      artifacts: [],
+      attention: null,
+      origin: "unknown",
+      parentThreadId: null,
+      access: "localOnly",
+      openThreadId: null,
+    },
+    rateLimits: [],
+    legacyDiff: { ...EMPTY_DIFF },
+    hasCompletedPatch: false,
+    changedFiles: new Set<string>(),
+    artifactCandidates: new Map<string, ArtifactView>(),
+    pendingCalls: new Map<string, AttentionRequest | null>(),
+    latestReasoningDetail: null,
+    sessionCwd: null,
   };
-  let rateLimits: RateLimitView[] = [];
-  let legacyDiff = { ...EMPTY_DIFF };
-  let hasCompletedPatch = false;
-  const changedFiles = new Set<string>();
-  const artifactCandidates = new Map<string, ArtifactView>();
-  let sessionCwd: string | null = null;
+}
+
+/** Folds a run of complete JSONL lines into the state, so appends never replay earlier records. */
+function applyParseChunk(state: ParseState, content: string, modifiedAt: number): void {
+  state.modifiedAt = Math.max(state.modifiedAt, modifiedAt);
+  const session = state.session;
+  session.updatedAt = Math.max(session.updatedAt, state.modifiedAt);
 
   const sourcePriority: Record<ArtifactView["source"], number> = {
     changed: 0,
@@ -368,14 +397,14 @@ export function parseSessionJsonl(options: {
     timestamp: number,
     source: ArtifactView["source"],
   ): void => {
-    const filePath = resolveArtifactPath(candidate, sessionCwd);
+    const filePath = resolveArtifactPath(candidate, state.sessionCwd);
     if (!filePath) return;
     const key = artifactKey(filePath);
-    const existing = artifactCandidates.get(key);
-    artifactCandidates.set(key, {
+    const existing = state.artifactCandidates.get(key);
+    state.artifactCandidates.set(key, {
       path: filePath,
       name: path.basename(filePath),
-      relativePath: artifactRelativePath(filePath, sessionCwd),
+      relativePath: artifactRelativePath(filePath, state.sessionCwd),
       source: existing && sourcePriority[existing.source] > sourcePriority[source]
         ? existing.source
         : source,
@@ -385,7 +414,7 @@ export function parseSessionJsonl(options: {
     });
   };
 
-  for (const line of options.content.split(/\r?\n/)) {
+  for (const line of content.split(/\r?\n/)) {
     if (!line.trim()) continue;
     let envelope: JsonlEnvelope;
     try {
@@ -395,7 +424,7 @@ export function parseSessionJsonl(options: {
     }
     const payload = envelope.payload ?? {};
     const type = asString(payload.type);
-    const timestamp = recordTime(envelope, options.modifiedAt);
+    const timestamp = recordTime(envelope, state.modifiedAt);
     session.updatedAt = Math.max(session.updatedAt, timestamp);
 
     if (envelope.type === "session_meta") {
@@ -407,7 +436,7 @@ export function parseSessionJsonl(options: {
       session.openThreadId = provenance.origin === "desktop" ? session.threadId : null;
       const cwd = asString(payload.cwd);
       if (cwd) {
-        sessionCwd = path.normalize(cwd);
+        state.sessionCwd = path.normalize(cwd);
         session.cwdLabel = path.basename(cwd) || cwd;
         session.title = session.cwdLabel;
       }
@@ -429,15 +458,15 @@ export function parseSessionJsonl(options: {
         session.completedAt = null;
         session.attention = null;
         session.diff = { ...EMPTY_DIFF };
-        legacyDiff = { ...EMPTY_DIFF };
-        hasCompletedPatch = false;
-        changedFiles.clear();
-        latestReasoningDetail = null;
+        state.legacyDiff = { ...EMPTY_DIFF };
+        state.hasCompletedPatch = false;
+        state.changedFiles.clear();
+        state.latestReasoningDetail = null;
       } else if (type === "agent_reasoning") {
         const detail = compactText(payload.text);
         if (detail) {
           session.detail = detail;
-          latestReasoningDetail = detail;
+          state.latestReasoningDetail = detail;
         }
         if (!session.attention) {
           session.mode = "thinking";
@@ -450,29 +479,29 @@ export function parseSessionJsonl(options: {
           rememberArtifact(filePath, timestamp, "declared");
         }
         const isCommentary = asString(payload.phase) === "commentary";
-        if (detail && (!isCommentary || !latestReasoningDetail)) session.detail = detail;
+        if (detail && (!isCommentary || !state.latestReasoningDetail)) session.detail = detail;
         if (!session.attention && isCommentary) {
           session.mode = "working";
           session.phase = "Working";
         }
       } else if (type === "token_count") {
         const parsed = parseRateLimits(payload);
-        if (parsed.length) rateLimits = parsed;
+        if (parsed.length) state.rateLimits = parsed;
       } else if (
         type === "patch_apply_end" &&
         payload.success === true &&
         asString(payload.status) === "completed"
       ) {
         const nextDiff = diffFromCompletedPatch(payload.changes);
-        hasCompletedPatch = true;
+        state.hasCompletedPatch = true;
         for (const file of nextDiff.files) {
-          changedFiles.add(file.filePath);
+          state.changedFiles.add(file.filePath);
           rememberArtifact(file.filePath, timestamp, file.source);
         }
         session.diff = {
           added: session.diff.added + nextDiff.added,
           removed: session.diff.removed + nextDiff.removed,
-          files: changedFiles.size,
+          files: state.changedFiles.size,
         };
       } else if (type === "turn_aborted") {
         session.mode = "error";
@@ -481,7 +510,7 @@ export function parseSessionJsonl(options: {
         session.completedAt = normalizeEpoch(payload.completed_at) ?? timestamp;
         session.startedAt = session.startedAt ?? normalizeEpoch(payload.started_at);
         session.attention = null;
-        pendingCalls.clear();
+        state.pendingCalls.clear();
       } else if (type === "task_complete") {
         session.mode = "complete";
         session.phase = "Complete";
@@ -489,7 +518,7 @@ export function parseSessionJsonl(options: {
         session.completedAt = normalizeEpoch(payload.completed_at) ?? timestamp;
         session.startedAt = session.startedAt ?? normalizeEpoch(payload.started_at);
         session.attention = null;
-        pendingCalls.clear();
+        state.pendingCalls.clear();
       }
       continue;
     }
@@ -507,7 +536,7 @@ export function parseSessionJsonl(options: {
         input,
         createdAt: timestamp,
       });
-      pendingCalls.set(callId, attention);
+      state.pendingCalls.set(callId, attention);
 
       if (name === "update_plan") {
         const plan = parsePlan(input);
@@ -515,10 +544,10 @@ export function parseSessionJsonl(options: {
       }
       if (name === "apply_patch") {
         const nextDiff = diffFromPatch(input);
-        legacyDiff = {
-          added: legacyDiff.added + nextDiff.added,
-          removed: legacyDiff.removed + nextDiff.removed,
-          files: legacyDiff.files + nextDiff.files,
+        state.legacyDiff = {
+          added: state.legacyDiff.added + nextDiff.added,
+          removed: state.legacyDiff.removed + nextDiff.removed,
+          files: state.legacyDiff.files + nextDiff.files,
         };
         for (const change of patchFileChanges(input)) {
           rememberArtifact(
@@ -541,24 +570,30 @@ export function parseSessionJsonl(options: {
     } else if (type === "custom_tool_call_output" || type === "function_call_output") {
       const callId = asString(payload.call_id) ?? asString(payload.id);
       if (!callId) continue;
-      const resolvedAttention = pendingCalls.get(callId);
-      pendingCalls.delete(callId);
+      const resolvedAttention = state.pendingCalls.get(callId);
+      state.pendingCalls.delete(callId);
       if (resolvedAttention && session.attention?.id === callId) {
         session.attention = null;
         session.mode = "working";
         session.phase = "Working";
-        session.detail = latestReasoningDetail ?? "Codex resumed the task";
+        session.detail = state.latestReasoningDetail ?? "Codex resumed the task";
       }
     }
   }
+}
 
-  if (!hasCompletedPatch && (legacyDiff.added || legacyDiff.removed || legacyDiff.files)) {
-    session.diff = legacyDiff;
-  }
-
-  session.artifacts = [...artifactCandidates.values()].sort(
-    (left, right) => right.updatedAt - left.updatedAt || left.name.localeCompare(right.name),
-  );
+/** Derives a snapshot without mutating the state, so later appends resume from clean values. */
+function finalizeParseState(state: ParseState, now: number): ParsedSession {
+  const useLegacyDiff =
+    !state.hasCompletedPatch &&
+    Boolean(state.legacyDiff.added || state.legacyDiff.removed || state.legacyDiff.files);
+  const session: SessionProgress = {
+    ...state.session,
+    diff: useLegacyDiff ? { ...state.legacyDiff } : { ...state.session.diff },
+    artifacts: [...state.artifactCandidates.values()]
+      .sort((left, right) => right.updatedAt - left.updatedAt || left.name.localeCompare(right.name))
+      .slice(0, MAX_SESSION_ARTIFACTS),
+  };
 
   if (session.mode === "complete" && session.completedAt && now - session.completedAt > COMPLETE_HOLD_MS) {
     session.mode = "idle";
@@ -566,23 +601,59 @@ export function parseSessionJsonl(options: {
     session.detail = "Task complete";
   }
 
-  return { session, rateLimits };
+  return { session, rateLimits: state.rateLimits };
 }
 
-async function readWindow(filePath: string, size: number): Promise<string> {
-  if (size <= MAX_TAIL_BYTES + HEAD_BYTES) return readFile(filePath, "utf8");
+export function parseSessionJsonl(options: {
+  content: string;
+  filePath: string;
+  modifiedAt: number;
+  now?: number;
+}): ParsedSession {
+  const state = createParseState(options.filePath, options.modifiedAt);
+  applyParseChunk(state, options.content, options.modifiedAt);
+  return finalizeParseState(state, options.now ?? Date.now());
+}
+
+/**
+ * Reads a rollout and reports how far into the file the returned text reaches.
+ *
+ * The caller stores that offset as the incremental parse cursor, so it has to
+ * describe the real file — not the size observed at stat time, which can already
+ * be stale by the time the read happens. Returning a short offset would make the
+ * next poll replay records that were parsed here, double-counting the diff.
+ */
+async function readWindow(
+  filePath: string,
+  size: number,
+): Promise<{ text: string; consumedBytes: number }> {
+  if (size <= MAX_TAIL_BYTES + HEAD_BYTES) {
+    const whole = await readFile(filePath, "utf8");
+    const lastBreak = whole.lastIndexOf("\n");
+    if (lastBreak < 0) return { text: "", consumedBytes: 0 };
+    const text = whole.slice(0, lastBreak + 1);
+    return { text, consumedBytes: Buffer.byteLength(text, "utf8") };
+  }
 
   const handle = await open(filePath, "r");
   try {
     const head = Buffer.alloc(HEAD_BYTES);
     const tail = Buffer.alloc(MAX_TAIL_BYTES);
+    const tailStart = size - MAX_TAIL_BYTES;
     const headRead = await handle.read(head, 0, head.length, 0);
-    const tailRead = await handle.read(tail, 0, tail.length, size - MAX_TAIL_BYTES);
-    const tailText = tail.subarray(0, tailRead.bytesRead).toString("utf8");
+    const tailRead = await handle.read(tail, 0, tail.length, tailStart);
+    const tailBuffer = tail.subarray(0, tailRead.bytesRead);
+    const lastBreak = tailBuffer.lastIndexOf(0x0a);
+    if (lastBreak < 0) return { text: "", consumedBytes: 0 };
+
+    const tailText = tailBuffer.subarray(0, lastBreak + 1).toString("utf8");
     const firstBreak = tailText.indexOf("\n");
-    return `${head.subarray(0, headRead.bytesRead).toString("utf8")}\n${
-      firstBreak >= 0 ? tailText.slice(firstBreak + 1) : tailText
-    }`;
+    return {
+      text: `${head.subarray(0, headRead.bytesRead).toString("utf8")}\n${
+        firstBreak >= 0 ? tailText.slice(firstBreak + 1) : tailText
+      }`,
+      consumedBytes: tailStart + lastBreak + 1,
+    };
   } finally {
     await handle.close();
   }
@@ -602,28 +673,86 @@ function recentDateParts(): Array<{ year: string; month: string; day: string }> 
   return parts;
 }
 
-async function listCandidates(root: string): Promise<FileCandidate[]> {
-  const candidates: FileCandidate[] = [];
+/** Rollout names embed their start time as a fixed-width, lexicographically sortable stamp. */
+function rolloutStamp(name: string): string | null {
+  return name.match(/^rollout-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-/u)?.[1] ?? null;
+}
+
+async function listCandidates(root: string, keepPaths: ReadonlySet<string>): Promise<FileCandidate[]> {
+  const names: Array<{ filePath: string; stamp: string | null }> = [];
   for (const date of recentDateParts()) {
     const directory = path.join(root, date.year, date.month, date.day);
-    let names: string[] = [];
+    let entries: string[] = [];
     try {
-      names = await readdir(directory);
+      entries = await readdir(directory);
     } catch {
       continue;
     }
-    for (const name of names) {
+    for (const name of entries) {
       if (!name.endsWith(".jsonl")) continue;
-      const filePath = path.join(directory, name);
-      try {
-        const info = await stat(filePath);
-        candidates.push({ filePath, modifiedAt: info.mtimeMs, size: info.size });
-      } catch {
-        // A rollout can move or close between readdir and stat.
-      }
+      names.push({ filePath: path.join(directory, name), stamp: rolloutStamp(name) });
     }
   }
-  return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt).slice(0, MAX_RECENT_FILES);
+
+  // Cut to the newest rollouts by name first; only the survivors are worth a stat call.
+  names.sort((left, right) => {
+    if (left.stamp === right.stamp) return right.filePath.localeCompare(left.filePath);
+    if (left.stamp === null) return 1;
+    if (right.stamp === null) return -1;
+    return right.stamp.localeCompare(left.stamp);
+  });
+
+  // The name stamp is the session *start*, not its last write. A rollout that
+  // began days ago but is still being appended to would fall off the cut and
+  // then be evicted from the cache, hiding a live session. Anything already
+  // cached stays in the stat set so an active session can never drop out.
+  const selected = names.slice(0, MAX_RECENT_FILES);
+  const chosen = new Set(selected.map((entry) => entry.filePath));
+  for (const entry of names) {
+    if (chosen.has(entry.filePath) || !keepPaths.has(entry.filePath)) continue;
+    chosen.add(entry.filePath);
+    selected.push(entry);
+  }
+
+  const candidates: FileCandidate[] = [];
+  for (const entry of selected) {
+    try {
+      const info = await stat(entry.filePath);
+      candidates.push({
+        filePath: entry.filePath,
+        modifiedAt: info.mtimeMs,
+        size: info.size,
+        createdAt: info.birthtimeMs,
+      });
+    } catch {
+      // A rollout can move or close between readdir and stat.
+    }
+  }
+  return candidates.sort((left, right) => right.modifiedAt - left.modifiedAt);
+}
+
+async function readAppendedLines(
+  filePath: string,
+  from: number,
+  to: number,
+): Promise<{ text: string; parsedBytes: number }> {
+  const length = to - from;
+  if (length <= 0) return { text: "", parsedBytes: from };
+
+  const handle = await open(filePath, "r");
+  try {
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, from);
+    const chunk = buffer.subarray(0, bytesRead);
+    const lastBreak = chunk.lastIndexOf(0x0a);
+    if (lastBreak < 0) return { text: "", parsedBytes: from };
+    return {
+      text: chunk.subarray(0, lastBreak).toString("utf8"),
+      parsedBytes: from + lastBreak + 1,
+    };
+  } finally {
+    await handle.close();
+  }
 }
 
 export class JsonlSessionStore extends EventEmitter {
@@ -631,7 +760,13 @@ export class JsonlSessionStore extends EventEmitter {
   readonly #titleStore: SessionTitleLookup;
   readonly #cache = new Map<string, CachedSession>();
   #timer: NodeJS.Timeout | null = null;
+  // Each start() opens a new generation. A tick that was already awaiting poll()
+  // when stop() ran belongs to the old generation and must not reschedule, or a
+  // stop()/start() pair would leave two timer chains polling forever.
+  #generation = 0;
   #polling = false;
+  #running = false;
+  #activeIntervalMs = ACTIVE_POLL_INTERVAL_MS;
 
   constructor(
     root = path.join(os.homedir(), ".codex", "sessions"),
@@ -642,14 +777,18 @@ export class JsonlSessionStore extends EventEmitter {
     this.#titleStore = titleStore;
   }
 
-  start(intervalMs = 1_000): void {
-    if (this.#timer) return;
-    void this.poll();
-    this.#timer = setInterval(() => void this.poll(), intervalMs);
+  start(intervalMs = ACTIVE_POLL_INTERVAL_MS): void {
+    if (this.#running) return;
+    this.#running = true;
+    this.#activeIntervalMs = intervalMs;
+    this.#generation += 1;
+    void this.#tick(this.#generation);
   }
 
   stop(): void {
-    if (this.#timer) clearInterval(this.#timer);
+    this.#running = false;
+    this.#generation += 1;
+    if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
   }
 
@@ -670,7 +809,7 @@ export class JsonlSessionStore extends EventEmitter {
     let changed = false;
     try {
       const titles = await this.#titleStore.titles();
-      const candidates = await listCandidates(this.#root);
+      const candidates = await listCandidates(this.#root, new Set(this.#cache.keys()));
       const currentPaths = new Set(candidates.map((candidate) => candidate.filePath));
       for (const key of this.#cache.keys()) {
         if (!currentPaths.has(key)) {
@@ -689,26 +828,34 @@ export class JsonlSessionStore extends EventEmitter {
           if (index < MAX_LIVE_ARTIFACT_SESSIONS && cached.session.artifacts.length) {
             refreshedSession = await hydrateSessionArtifacts(refreshedSession, cached.session.artifacts);
           }
-          if (artifactSignature(refreshedSession.artifacts) !== artifactSignature(cached.session.artifacts)) {
+          const titleChanged = refreshedSession.title !== cached.session.title;
+          const artifactsChanged =
+            artifactSignature(refreshedSession.artifacts) !== artifactSignature(cached.session.artifacts);
+          if (titleChanged || artifactsChanged) {
             this.#cache.set(candidate.filePath, { ...cached, session: refreshedSession });
             changed = true;
           } else if (refreshedSession !== cached.session) {
+            // Same content, fresh object: keep it cached but do not announce a change.
             this.#cache.set(candidate.filePath, { ...cached, session: refreshedSession });
-            changed = true;
           }
           continue;
         }
         try {
-          const content = await readWindow(candidate.filePath, candidate.size);
-          const parsed = parseSessionJsonl({
-            content,
-            filePath: candidate.filePath,
-            modifiedAt: candidate.modifiedAt,
-          });
+          const read = await this.#readSession(candidate, cached);
+          const parsed = finalizeParseState(read.state, Date.now());
           const indexedTitle = titles.get(parsed.session.threadId);
           const namedSession = indexedTitle ? { ...parsed.session, title: indexedTitle } : parsed.session;
           const session = await hydrateSessionArtifacts(namedSession, cached?.session.artifacts);
-          this.#cache.set(candidate.filePath, { ...candidate, ...parsed, session });
+          this.#cache.set(candidate.filePath, {
+            filePath: candidate.filePath,
+            modifiedAt: candidate.modifiedAt,
+            size: candidate.size,
+            createdAt: candidate.createdAt,
+            parsedBytes: read.parsedBytes,
+            parseState: read.state,
+            session,
+            rateLimits: parsed.rateLimits,
+          });
           changed = true;
         } catch {
           // Keep the previous snapshot when a file is temporarily locked or incomplete.
@@ -718,5 +865,53 @@ export class JsonlSessionStore extends EventEmitter {
       this.#polling = false;
     }
     if (changed) this.emit("change", this.snapshots());
+  }
+
+  /** Reads only the bytes appended since the last parse, and falls back to a full window otherwise. */
+  async #readSession(
+    candidate: FileCandidate,
+    cached: CachedSession | undefined,
+  ): Promise<{ state: ParseState; parsedBytes: number }> {
+    const replaced =
+      !cached ||
+      candidate.size < cached.size ||
+      candidate.size < cached.parsedBytes ||
+      candidate.createdAt !== cached.createdAt;
+    if (cached && !replaced && candidate.size - cached.parsedBytes <= MAX_APPEND_BYTES) {
+      const appended = await readAppendedLines(candidate.filePath, cached.parsedBytes, candidate.size);
+      applyParseChunk(cached.parseState, appended.text, candidate.modifiedAt);
+      // Advance the offset immediately so a later failure cannot replay these records.
+      cached.parsedBytes = appended.parsedBytes;
+      return { state: cached.parseState, parsedBytes: appended.parsedBytes };
+    }
+
+    const window = await readWindow(candidate.filePath, candidate.size);
+    const state = createParseState(candidate.filePath, candidate.modifiedAt);
+    applyParseChunk(state, window.text, candidate.modifiedAt);
+    return { state, parsedBytes: window.consumedBytes };
+  }
+
+  async #tick(generation: number): Promise<void> {
+    try {
+      await this.poll();
+    } finally {
+      if (this.#running && generation === this.#generation) {
+        this.#timer = setTimeout(() => void this.#tick(generation), this.#nextIntervalMs());
+      }
+    }
+  }
+
+  #nextIntervalMs(): number {
+    let attention = false;
+    for (const entry of this.#cache.values()) {
+      if (entry.session.mode === "thinking" || entry.session.mode === "working") {
+        return this.#activeIntervalMs;
+      }
+      if (entry.session.attention) attention = true;
+    }
+    return Math.max(
+      this.#activeIntervalMs,
+      attention ? ATTENTION_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS,
+    );
   }
 }
