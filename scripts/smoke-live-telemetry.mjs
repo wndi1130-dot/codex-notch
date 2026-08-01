@@ -60,8 +60,14 @@ const result = await evaluate(`(async () => {
     }
     render();
     await new Promise((resolve) => setTimeout(resolve, 80));
+    // A live push can land during that wait and leave the DOM one render behind
+    // the snapshot it is about to be compared against, so redraw synchronously and
+    // read both without yielding in between.
+    render();
     const session = currentDisplaySession();
     observed = {
+      vendor: snapshot.vendor,
+      contextUsed: session?.contextUsed ?? null,
       threadId: session?.threadId ?? null,
       sourceModel: session?.model ?? null,
       sourceEffort: session?.effort ?? null,
@@ -103,10 +109,21 @@ const diffMatches =
   result.diff.added === result.sourceDiff.added &&
   result.diff.removed === result.sourceDiff.removed &&
   result.diff.files === result.sourceDiff.files;
-const weeklyRateVisible = result.rates.some(([label]) => label === "주간 활동량");
-const honestRateState = weeklyRateVisible
-  ? result.ringTitle.includes("주간 활동량")
-  : result.ringTitle.includes("사용량 정보 대기 중");
+// The gauge can now be drawing one of two different figures: a published quota,
+// or — when no quota has landed — how much of the context window is left. Which
+// one is a live decision, so the check is that the ring names the same quantity
+// the rate list is showing, and admits it when it knows neither.
+const rateLabels = result.rates.map(([label]) => label);
+const activityRateVisible = rateLabels.some(
+  (label) => label === "주간 활동량" || label === "세션 활동량",
+);
+const honestRateState = result.ringTitle.startsWith("컨텍스트")
+  ? result.contextUsed === null
+    ? result.ringTitle.includes("확인 중")
+    : result.ringTitle.includes("남음")
+  : activityRateVisible
+    ? result.ringTitle.includes("활동량") && result.ringTitle.includes("남음")
+    : result.ringTitle.includes("사용량 정보 대기 중");
 const passed = modelMatches && effortMatches && diffMatches && honestRateState;
 
 console.log(JSON.stringify({
@@ -114,7 +131,8 @@ console.log(JSON.stringify({
   modelMatches,
   effortMatches,
   diffMatches,
-  weeklyRateVisible,
+  rateLabels,
+  activityRateVisible,
   honestRateState,
   ...result,
 }, null, 2));

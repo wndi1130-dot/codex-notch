@@ -2232,3 +2232,37 @@ body[data-multi="true"] .brand {
   color: var(--muted);
   font-size: 12px;
 }
+
+/* An exhausted quota is the one reading that has to be impossible to miss, and
+   an empty vessel on its own looks like "no data" rather than "none left". */
+.limit-ring[data-usage-band="critical"] {
+  filter: drop-shadow(0 0 12px rgba(var(--usage-rgb, 255, 93, 115), 0.55));
+}
+
+.limit-ring[data-usage-band="critical"] .liquid-edge {
+  stroke: var(--liquid-color);
+  stroke-opacity: 0.85;
+  animation: limit-exhausted 2.4s ease-in-out infinite;
+}
+
+.limit-ring[data-usage-band="critical"] #limit-value {
+  background: var(--liquid-color);
+  color: #12100f;
+}
+
+@keyframes limit-exhausted {
+  0%,
+  100% {
+    stroke-opacity: 0.85;
+  }
+
+  50% {
+    stroke-opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .limit-ring[data-usage-band="critical"] .liquid-edge {
+    animation: none;
+  }
+}

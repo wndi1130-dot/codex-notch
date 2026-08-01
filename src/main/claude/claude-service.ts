@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
+import { ClaudeUsageReader } from "./claude-usage";
 import path from "node:path";
 import type { ArtifactView, NotchSnapshot, SessionProgress } from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
@@ -13,6 +14,8 @@ const ACTIVE_MAX_AGE_MS = 45 * 60_000;
 const MAX_VISIBLE_SESSIONS = 8;
 const SNAPSHOT_ARTIFACT_LIMIT = 20;
 const REBUILD_INTERVAL_MS = 1_000;
+// Each probe spawns a CLI process, so it runs on a slow cadence of its own.
+const USAGE_POLL_INTERVAL_MS = 5 * 60_000;
 
 function sessionPriority(session: SessionProgress): number {
   const attention = session.attention ? 1_000_000 : 0;
@@ -63,21 +66,38 @@ export class ClaudeService extends EventEmitter {
   #snapshotSignature = "";
   #ticker: NodeJS.Timeout | null = null;
   #present = false;
+  readonly #usage: ClaudeUsageReader;
+  #rateLimits: RateLimitView[] = [];
+  #usageTimer: NodeJS.Timeout | null = null;
 
-  constructor(store = new ClaudeSessionStore()) {
+  constructor(store = new ClaudeSessionStore(), usage = new ClaudeUsageReader()) {
     super();
+    this.#usage = usage;
     this.#store = store;
     this.#present = existsSync(this.#store.projectsRoot);
     this.#store.on("change", () => this.#rebuild());
   }
 
+  /** Spawning the CLI is expensive, so the quota is probed on a slow cadence. */
+  #refreshUsage(): void {
+    void this.#usage.read().then((rates) => {
+      if (!rates.length) return;
+      this.#rateLimits = rates;
+      this.#rebuild();
+    });
+  }
+
   start(): void {
     this.#store.start();
     this.#ticker = setInterval(() => this.#rebuild(), REBUILD_INTERVAL_MS);
+    this.#refreshUsage();
+    this.#usageTimer = setInterval(() => this.#refreshUsage(), USAGE_POLL_INTERVAL_MS);
   }
 
   stop(): void {
     this.#store.stop();
+    if (this.#usageTimer) clearInterval(this.#usageTimer);
+    this.#usageTimer = null;
     if (this.#ticker) clearInterval(this.#ticker);
     this.#ticker = null;
   }
@@ -119,8 +139,7 @@ export class ClaudeService extends EventEmitter {
           attention: primary.attention,
           sessions,
           artifacts,
-          // Claude keeps no local record of remaining quota, so the notch shows none.
-          rateLimits: [],
+          rateLimits: this.#rateLimits,
           updatedAt: now,
         }
       : {
@@ -128,7 +147,7 @@ export class ClaudeService extends EventEmitter {
           present: this.#present,
           connected: parsed.length > 0,
           artifacts,
-          rateLimits: [],
+          rateLimits: this.#rateLimits,
           updatedAt: now,
         };
 

@@ -108,7 +108,12 @@ const result = await evaluate(`(async () => {
       savedRender();
     };
     // Live IPC would otherwise swap the pinned snapshot back out between renders.
-    applyState = () => {};
+    // Re-pointing applyState at a one-agent focused state also keeps the hub from
+    // covering the session list under test.
+    const savedApplyState = saved.applyState;
+    const pinState = () =>
+      savedApplyState({ agents: [pinnedSnapshot], focused: pinnedSnapshot.vendor, updatedAt: Date.now() });
+    applyState = () => pinState();
     selectedSessionId = null;
     pinnedSnapshot = {
       ...baseSnapshot,
@@ -125,7 +130,7 @@ const result = await evaluate(`(async () => {
       artifacts: [],
       updatedAt: Date.now()
     };
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 80));
 

@@ -12,9 +12,11 @@
     "dev": "npm run build && electron . --dev",
     "start": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-detached.ps1 -WithCodex",
     "start:foreground": "electron . --with-codex",
+    "start:debug": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-debug.ps1",
     "pack": "npm run build && electron-builder --dir --win",
     "dist:win": "npm run build && electron-builder --win nsis",
-    "probe:app-server": "node scripts/probe-app-server.mjs"
+    "probe:app-server": "node scripts/probe-app-server.mjs",
+    "measure:idle": "node scripts/measure-idle.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

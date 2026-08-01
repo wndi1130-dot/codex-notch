@@ -101,8 +101,32 @@ const result = await evaluate(`(async () => {
     if (window.__controlsSmokePin) snapshot = window.__controlsSmokePin;
     savedRender();
   };
-  applyState = () => {};
-  snapshot = window.__controlsSmokePin;
+  // Two agents, one of them focused: live IPC cannot swap the pin back out, the
+  // hub never covers the controls, and the brand still carries its multi-agent
+  // meaning so this smoke keeps testing the real rule.
+  const otherAgent = {
+    vendor: "claude",
+    present: true,
+    connected: false,
+    primarySessionId: null,
+    mode: "idle",
+    phase: "Ready",
+    detail: "대기 중",
+    elapsedMs: 0,
+    attention: null,
+    sessions: [],
+    artifacts: [],
+    rateLimits: [],
+    updatedAt: now
+  };
+  const savedApplyState = window.__controlsSmokeState.applyState;
+  const pinState = () => savedApplyState({
+    agents: [window.__controlsSmokePin, otherAgent],
+    focused: window.__controlsSmokePin.vendor,
+    updatedAt: Date.now()
+  });
+  applyState = () => pinState();
+  pinState();
   selectedSessionId = threadId;
   window.__controlsSmokeRestore = async () => {
     const saved = window.__controlsSmokeState;
@@ -111,6 +135,8 @@ const result = await evaluate(`(async () => {
     if (!saved) return;
     delete window.__controlsSmokePin;
     delete window.__controlsSmokeState;
+    // Set only when the brand click already moved the live pick to the hub.
+    if (saved.liveFocus !== undefined) await window.codexNotch.focusAgent(saved.liveFocus);
     render = saved.render;
     applyState = saved.applyState;
     selectedSessionId = saved.selectedSessionId;
@@ -146,19 +172,21 @@ const result = await evaluate(`(async () => {
   const arrowClosed = { expanded, width: innerWidth, height: innerHeight };
 
   // The brand mark changed meaning: with a second agent present it is the way
-  // back to the hub and must not open the drawer; with a single agent it keeps
-  // the old open-the-notch behaviour.
+  // back to the hub and must not open the drawer. That call really does reach the
+  // main process, so the live pick is read first and put back right after.
   const agentCount = state.agents.length;
-  const savedFocus = state.focused;
+  const liveState = await window.codexNotch.getState();
+  // Main refuses the hub when only one agent is installed here, so the follow-up
+  // assertion has to know how many this machine actually has.
+  const liveAgents = liveState.agents.length;
+  window.__controlsSmokeState.liveFocus = liveState.focused;
   document.querySelector(".brand").click();
   await wait(420);
   const brandExpanded = expanded;
-  let brandFocused = savedFocus;
-  if (agentCount > 1) {
-    brandFocused = (await window.codexNotch.getState()).focused;
-    await window.codexNotch.focusAgent(savedFocus);
-    await wait(160);
-  }
+  const brandFocused = (await window.codexNotch.getState()).focused;
+  await window.codexNotch.focusAgent(window.__controlsSmokeState.liveFocus);
+  delete window.__controlsSmokeState.liveFocus;
+  await wait(160);
   document.querySelector("#limit-ring").click();
   await wait(360);
   const ringOpened = expanded;
@@ -216,6 +244,7 @@ const result = await evaluate(`(async () => {
     arrowOpened,
     arrowClosed,
     agentCount,
+    liveAgents,
     brandExpanded,
     brandFocused,
     ringOpened,
@@ -260,9 +289,9 @@ const passed =
   result.arrowOpened.height >= 470 &&
   result.arrowOpened.height <= 471 &&
   result.arrowClosed.expanded === false &&
-  (result.agentCount > 1
-    ? result.brandExpanded === false && result.brandFocused === null
-    : result.brandExpanded === true) &&
+  result.agentCount === 2 &&
+  result.brandExpanded === false &&
+  (result.liveAgents > 1 ? result.brandFocused === null : true) &&
   result.ringOpened === true &&
   result.ringClosed === true &&
   result.modelsLoading === false &&

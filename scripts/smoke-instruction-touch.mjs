@@ -134,11 +134,18 @@ const initial = await evaluate(`(async () => {
     if (window.__instructionSmokePin) snapshot = window.__instructionSmokePin;
     savedRender();
   };
-  // Live IPC keeps landing while the smoke runs, and applyState would swap the
-  // pinned snapshot back out between renders — which is exactly what the input
-  // listener and currentDisplaySession() read. Park it for the duration.
-  applyState = () => {};
-  snapshot = window.__instructionSmokePin;
+  // Live IPC keeps landing while the smoke runs and would swap the pinned
+  // snapshot back out between renders — which is exactly what the input listener
+  // and currentDisplaySession() read. Re-point applyState at a one-agent focused
+  // state instead of disabling it, so the hub never covers the card under test.
+  const savedApplyState = window.__instructionSmokeState.applyState;
+  const pinState = () => savedApplyState({
+    agents: [window.__instructionSmokePin],
+    focused: window.__instructionSmokePin.vendor,
+    updatedAt: Date.now()
+  });
+  applyState = () => pinState();
+  pinState();
   selectedSessionId = threadId;
 
   window.__instructionSmokeRestore = async () => {

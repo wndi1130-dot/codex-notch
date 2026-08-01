@@ -70,15 +70,19 @@ const result = await evaluate(`(async () => {
       if (pinnedSnapshot) snapshot = pinnedSnapshot;
       savedRender();
     };
-    // Live IPC would swap the pinned snapshot back out between renders.
-    applyState = () => {};
+    // Live IPC would swap the pinned snapshot back out between renders, and the
+    // hub would cover the summary line this smoke measures.
+    const savedApplyState = saved.applyState;
+    const pinState = () =>
+      savedApplyState({ agents: [pinnedSnapshot], focused: pinnedSnapshot.vendor, updatedAt: Date.now() });
+    applyState = () => pinState();
     selectedSessionId = null;
     pinnedSnapshot = {
       ...baseSnapshot,
       detail: "**Planning smoke test execution**",
       elapsedMs: 32_000
     };
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 40));
 
@@ -98,7 +102,7 @@ const result = await evaluate(`(async () => {
       detail: longSource,
       elapsedMs: 33_000
     };
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 420));
 

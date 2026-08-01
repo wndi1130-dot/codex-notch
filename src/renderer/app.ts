@@ -1339,12 +1339,16 @@ function render(): void {
   // what the user does next. Both read as "headroom left", so the gauge keeps
   // one meaning across the two skins.
   const claudeGauge = snapshot.vendor === "claude";
-  const contextLeft = claudeGauge && displaySession?.contextUsed !== null && displaySession
-    ? Math.max(0, Math.min(1, 1 - displaySession.contextUsed!)) * 100
+  const contextLeft = displaySession && displaySession.contextUsed !== null
+    ? Math.max(0, Math.min(1, 1 - displaySession.contextUsed)) * 100
     : null;
-  const rate = claudeGauge ? null : primaryRate();
-  const remaining = claudeGauge ? contextLeft ?? 0 : rate?.remainingPercent ?? 0;
-  const hasGauge = claudeGauge ? contextLeft !== null : Boolean(rate);
+  // The quota comes from the vendor CLI and can be a moment late on start-up.
+  // Until it lands, Claude falls back to context headroom rather than an empty
+  // vessel — both read as "how much room is left".
+  const rate = primaryRate();
+  const usingContext = claudeGauge && !rate && contextLeft !== null;
+  const remaining = usingContext ? contextLeft : rate?.remainingPercent ?? 0;
+  const hasGauge = usingContext || Boolean(rate);
   setHidden(elements.limitValue, !hasGauge);
   setText(elements.limitValue, hasGauge ? `${Math.round(remaining)}%` : "");
   const usage = hasGauge
@@ -1353,6 +1357,8 @@ function render(): void {
   setData(elements.limitRing, "hasRate", String(hasGauge));
   setData(elements.limitRing, "gaugeKind", claudeGauge ? "context" : "limit");
   setData(elements.limitRing, "usageBand", usage.band);
+  setCssVar(elements.limitRing, "--liquid-color", usage.color);
+  setCssVar(elements.limitRing, "--usage-rgb", usage.rgb);
 
   // The liquid carries the remaining limit and the ring carries the plan, so the
   // two stop encoding the same number the way the old conic ring did.
@@ -1371,7 +1377,7 @@ function render(): void {
       : null,
   );
   limitGauge.setActive(liquidActiveSessions > 0);
-  const rateLabel = claudeGauge ? "컨텍스트" : rate ? ratePeriodLabel(rate) : "사용량";
+  const rateLabel = usingContext ? "컨텍스트" : rate ? ratePeriodLabel(rate) : "사용량";
   const activeSessionLabel = liquidActiveSessions > 0 ? ` · 활성 세션 ${liquidActiveSessions}개` : "";
   setTitle(elements.limitRing, hasGauge
     ? `${rateLabel} ${Math.round(remaining)}% 남음${activeSessionLabel}`

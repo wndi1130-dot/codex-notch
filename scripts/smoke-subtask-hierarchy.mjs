@@ -153,10 +153,14 @@ try {
       savedRender();
     };
     // Live IPC would swap the pinned snapshot back out between renders, which is
-    // what currentDisplaySession() and the row click handlers read.
-    applyState = () => {};
+    // what currentDisplaySession() and the row click handlers read. Re-pointing
+    // applyState at a one-agent focused state also keeps the hub out of the way.
+    const savedApplyState = saved.applyState;
+    const pinState = () =>
+      savedApplyState({ agents: [pinnedSnapshot], focused: pinnedSnapshot.vendor, updatedAt: Date.now() });
+    applyState = () => pinState();
     selectedSessionId = null;
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 140));
 
@@ -210,10 +214,10 @@ try {
       detail: orphan.detail,
       attention: null,
       sessions: [orphan],
-      artifacts: saved.snapshot.artifacts
+      artifacts: []
     };
     selectedSessionId = null;
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 100));
     const orphanView = {
@@ -229,7 +233,7 @@ try {
 
     pinnedSnapshot = rootSnapshot;
     selectedSessionId = null;
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 120));
     return { hierarchy, orphanView };

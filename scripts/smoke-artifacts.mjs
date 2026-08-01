@@ -106,9 +106,13 @@ try {
       savedRender();
     };
     // Live IPC would swap the pinned snapshot back out between renders, and the
-    // artifact list is exactly what those updates carry.
-    applyState = () => {};
-    snapshot = pinnedSnapshot;
+    // artifact list is exactly what those updates carry. Re-pointing applyState at
+    // a one-agent focused state also keeps the hub off the card under test.
+    const savedApplyState = initial.applyState;
+    const pinState = () =>
+      savedApplyState({ agents: [pinnedSnapshot], focused: pinnedSnapshot.vendor, updatedAt: Date.now() });
+    applyState = () => pinState();
+    pinState();
     selectedSessionId = session.threadId;
     render();
     await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -144,7 +148,7 @@ try {
       sessions: [{ ...session, artifacts }],
       artifacts
     };
-    snapshot = pinnedSnapshot;
+    pinState();
     render();
     await new Promise((resolve) => setTimeout(resolve, 140));
 
