@@ -1,4 +1,6 @@
 const EMPTY_SNAPSHOT: NotchSnapshot = {
+  vendor: "codex",
+  present: false,
   connected: false,
   primarySessionId: null,
   mode: "idle",
@@ -39,6 +41,12 @@ const elements = {
   limitRing: document.querySelector<HTMLElement>("#limit-ring")!,
   limitValue: document.querySelector<HTMLElement>("#limit-value")!,
   connectionState: document.querySelector<HTMLElement>("#connection-state")!,
+  agentHub: document.querySelector<HTMLElement>("#agent-hub")!,
+  brand: document.querySelector<HTMLElement>(".brand")!,
+  barProgress: document.querySelector<HTMLElement>("#bar-progress-fill")!,
+  subagentCard: document.querySelector<HTMLElement>("#subagent-card")!,
+  subagentSummary: document.querySelector<HTMLElement>("#subagent-summary")!,
+  subagentList: document.querySelector<HTMLElement>("#subagent-list")!,
   sessionsList: document.querySelector<HTMLElement>("#sessions-list")!,
   reasoningDetail: document.querySelector<HTMLElement>("#reasoning-detail")!,
   currentWorkLabel: document.querySelector<HTMLElement>("#current-work-label")!,
@@ -190,6 +198,11 @@ const ATTENTION_KIND_LABELS: Record<AttentionKind, string> = {
   confirmation: "확인",
 };
 
+const EMPTY_STATE: NotchState = { agents: [], focused: null, updatedAt: 0 };
+
+let state: NotchState = EMPTY_STATE;
+// Everything below still draws from one snapshot; the state only decides which
+// agent that snapshot comes from.
 let snapshot: NotchSnapshot = { ...EMPTY_SNAPSHOT };
 let expanded = false;
 let folded = false;
@@ -202,7 +215,9 @@ let planRenderKey = "";
 let ratesRenderKey = "";
 let artifactsRenderKey = "";
 let contentFitRenderKey = "";
-let snapshotSignature = "";
+let stateSignature = "";
+let hubRenderKey = "";
+let subagentRenderKey = "";
 let artifactsNewestUpdatedAt = 0;
 let liveAnnouncedAt = 0;
 let liveAnnounceTimer = 0;
@@ -235,8 +250,29 @@ const measureCanvas = document.createElement("canvas");
 const measureContext = measureCanvas.getContext("2d");
 // One gauge instance owns the SVG; the renderer only pushes level, tone and
 // activity into it. `#limit-value` stays in the markup and floats above it.
-const limitGauge = createLiquidGauge({ vessel: "circle", size: 54 });
+// Same liquid engine, different vessel per agent: a circle for Codex, a squircle
+// ink well for Claude. The two notches must not read as one object recoloured.
+let limitGauge = createLiquidGauge({ vessel: "circle", size: 54 });
+let limitGaugeVessel: LiquidVessel = "circle";
 elements.limitRing.prepend(limitGauge.element);
+
+let brandVendor: AgentVendor | null = null;
+
+function useBrandMark(vendor: AgentVendor): void {
+  if (vendor === brandVendor) return;
+  brandVendor = vendor;
+  elements.brand.querySelector(".agent-mark")?.remove();
+  const mark = createAgentMark(vendor, 34);
+  elements.brand.prepend(mark);
+}
+
+function useGaugeVessel(vessel: LiquidVessel): void {
+  if (vessel === limitGaugeVessel) return;
+  limitGaugeVessel = vessel;
+  limitGauge.destroy();
+  limitGauge = createLiquidGauge({ vessel, size: 54 });
+  elements.limitRing.prepend(limitGauge.element);
+}
 
 function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -1013,21 +1049,26 @@ function renderArtifacts(
   artifactsRenderKey = nextKey;
 }
 
-function renderPlan(plan: PlanStep[]): void {
-  const completed = plan.filter((step) => step.status === "completed").length;
-  setText(elements.planProgress, `${completed}/${plan.length}`);
-  const nextKey = JSON.stringify(plan);
+function renderPlan(plan: PlanStep[], timeline: TimelineStep[] = []): void {
+  // Claude reports a real task list; Codex reports an update_plan. Same card,
+  // whichever the focused agent actually has.
+  const steps: PlanStep[] = timeline.length
+    ? timeline.map((step) => ({ label: step.label, status: step.status }))
+    : plan;
+  const completed = steps.filter((step) => step.status === "completed").length;
+  setText(elements.planProgress, `${completed}/${steps.length}`);
+  const nextKey = JSON.stringify(steps);
   if (nextKey === planRenderKey) return;
 
   elements.planList.replaceChildren();
-  if (!plan.length) {
+  if (!steps.length) {
     elements.planList.className = "plan-list empty-state";
     elements.planList.textContent = "진행 중인 계획 없음";
     planRenderKey = nextKey;
     return;
   }
   elements.planList.className = "plan-list";
-  for (const step of plan.slice(0, 5)) {
+  for (const step of steps.slice(0, 5)) {
     const item = document.createElement("div");
     item.className = `plan-step ${step.status}`;
     item.textContent = localizeActivityText(step.label);
@@ -1036,11 +1077,28 @@ function renderPlan(plan: PlanStep[]): void {
   planRenderKey = nextKey;
 }
 
-function usagePalette(remaining: number): { color: string; rgb: string; band: string } {
-  if (remaining <= 10) return { color: "#ff5d73", rgb: "255, 93, 115", band: "critical" };
-  if (remaining <= 20) return { color: "#ffb340", rgb: "255, 179, 64", band: "low" };
-  if (remaining <= 60) return { color: "#5fcbbb", rgb: "95, 203, 187", band: "medium" };
-  return { color: "#91abc5", rgb: "145, 171, 197", band: "high" };
+// The bands are the same; the hues follow the agent. Codex reads cool against
+// its pure black, Claude reads earthy against warm graphite.
+function usagePalette(remaining: number, vendor: AgentVendor = "codex"): { color: string; rgb: string; band: string } {
+  const claude = vendor === "claude";
+  if (remaining <= 10) {
+    return claude
+      ? { color: "#c4564a", rgb: "196, 86, 74", band: "critical" }
+      : { color: "#ff5d73", rgb: "255, 93, 115", band: "critical" };
+  }
+  if (remaining <= 20) {
+    return claude
+      ? { color: "#e0a33e", rgb: "224, 163, 62", band: "low" }
+      : { color: "#ffb340", rgb: "255, 179, 64", band: "low" };
+  }
+  if (remaining <= 60) {
+    return claude
+      ? { color: "#d4a27f", rgb: "212, 162, 127", band: "medium" }
+      : { color: "#5fcbbb", rgb: "95, 203, 187", band: "medium" };
+  }
+  return claude
+    ? { color: "#a8a294", rgb: "168, 162, 148", band: "high" }
+    : { color: "#91abc5", rgb: "145, 171, 197", band: "high" };
 }
 
 function activeLiquidSessionCount(): number {
@@ -1152,6 +1210,8 @@ function render(): void {
   // A folded notch only shows the 14px sliver, so the drawn state above (the
   // attention glow and the fold control) is kept while the sorts, render keys,
   // and the slosh chain below are parked until the notch opens again.
+  renderHub();
+
   if (folded && !foldTransition) {
     limitGauge.setActive(false);
     return;
@@ -1209,31 +1269,49 @@ function render(): void {
       ? "Codex 노치 접기"
       : "Codex 노치 펼치기");
 
-  const rate = primaryRate();
-  const remaining = rate?.remainingPercent ?? 0;
-  setHidden(elements.limitValue, !rate);
-  setText(elements.limitValue, rate ? `${Math.round(remaining)}%` : "");
-  const usage = rate ? usagePalette(remaining) : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
-  setData(elements.limitRing, "hasRate", String(Boolean(rate)));
+  // Codex publishes a real quota, Claude does not — no local file carries the
+  // weekly or five-hour balance. What Claude does expose is how much of the
+  // context window is already spent, which is the figure that actually changes
+  // what the user does next. Both read as "headroom left", so the gauge keeps
+  // one meaning across the two skins.
+  const claudeGauge = snapshot.vendor === "claude";
+  const contextLeft = claudeGauge && displaySession?.contextUsed !== null && displaySession
+    ? Math.max(0, Math.min(1, 1 - displaySession.contextUsed!)) * 100
+    : null;
+  const rate = claudeGauge ? null : primaryRate();
+  const remaining = claudeGauge ? contextLeft ?? 0 : rate?.remainingPercent ?? 0;
+  const hasGauge = claudeGauge ? contextLeft !== null : Boolean(rate);
+  setHidden(elements.limitValue, !hasGauge);
+  setText(elements.limitValue, hasGauge ? `${Math.round(remaining)}%` : "");
+  const usage = hasGauge
+    ? usagePalette(remaining, snapshot.vendor)
+    : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
+  setData(elements.limitRing, "hasRate", String(hasGauge));
+  setData(elements.limitRing, "gaugeKind", claudeGauge ? "context" : "limit");
   setData(elements.limitRing, "usageBand", usage.band);
 
   // The liquid carries the remaining limit and the ring carries the plan, so the
   // two stop encoding the same number the way the old conic ring did.
-  const liquidActiveSessions = rate && remaining > 0.01 ? activeLiquidSessionCount() : 0;
+  const liquidActiveSessions = hasGauge && remaining > 0.01 ? activeLiquidSessionCount() : 0;
   const gaugePlan = displaySession?.plan ?? [];
+  useBrandMark(snapshot.vendor);
+  useGaugeVessel(claudeGauge ? "well" : "circle");
+  // Claude carries session progress on the bar's underline instead of the ring.
+  const barDone = gaugePlanProgress(displaySession?.timeline ?? [], gaugePlan);
+  setCssVar(elements.barProgress, "width", `${Math.round(barDone * 100)}%`);
   limitGauge.setTone(usage.color, usage.rgb);
-  limitGauge.setLevel(rate ? remaining / 100 : 0);
+  limitGauge.setLevel(hasGauge ? remaining / 100 : 0);
   limitGauge.setArc(
     gaugePlan.length > 0
       ? gaugePlan.filter((step) => step.status === "completed").length / gaugePlan.length
       : null,
   );
   limitGauge.setActive(liquidActiveSessions > 0);
-  const rateLabel = rate ? ratePeriodLabel(rate) : "사용량";
+  const rateLabel = claudeGauge ? "컨텍스트" : rate ? ratePeriodLabel(rate) : "사용량";
   const activeSessionLabel = liquidActiveSessions > 0 ? ` · 활성 세션 ${liquidActiveSessions}개` : "";
-  setTitle(elements.limitRing, rate
+  setTitle(elements.limitRing, hasGauge
     ? `${rateLabel} ${Math.round(remaining)}% 남음${activeSessionLabel}`
-    : "사용량 정보 대기 중");
+    : claudeGauge ? "컨텍스트 사용량 확인 중" : "사용량 정보 대기 중");
   const ringState = attention
     ? "응답 필요"
     : displayMode === "complete"
@@ -1243,9 +1321,10 @@ function render(): void {
         : displayMode === "thinking" || displayMode === "working"
           ? "세션 진행 중"
           : "세션 대기 중";
-  setAriaLabel(elements.limitRing, rate
-    ? `Codex ${rateLabel} ${Math.round(remaining)}% 남음. ${ringState}.`
-    : `사용량 정보 대기 중. ${ringState}.`);
+  const agentLabel = claudeGauge ? "Claude" : "Codex";
+  setAriaLabel(elements.limitRing, hasGauge
+    ? `${agentLabel} ${rateLabel} ${Math.round(remaining)}% 남음. ${ringState}.`
+    : `${agentLabel} 사용량 정보 대기 중. ${ringState}.`);
 
   const plan = displaySession?.plan ?? [];
   const completedSteps = plan.filter((step) => step.status === "completed").length;
@@ -1262,7 +1341,8 @@ function render(): void {
   setHidden(elements.detail, !showDetails);
 
   renderSessions();
-  renderPlan(plan);
+  renderPlan(plan, displaySession?.timeline ?? []);
+  renderSubagents(displaySession ?? null);
   setText(elements.diffAdded, String(diff.added));
   setText(elements.diffRemoved, String(diff.removed));
   setText(elements.diffFiles, String(diff.files));
@@ -1296,8 +1376,174 @@ function render(): void {
 
 // Only elapsedMs and updatedAt move on an otherwise unchanged tick, so they are
 // left out of the gate that decides between a render and a clock refresh.
-function snapshotContentSignature(value: NotchSnapshot): string {
-  return JSON.stringify({ ...value, elapsedMs: 0, updatedAt: 0 });
+function stateContentSignature(value: NotchState): string {
+  return JSON.stringify({
+    focused: value.focused,
+    agents: value.agents.map((agent) => ({ ...agent, elapsedMs: 0, updatedAt: 0 })),
+  });
+}
+
+function focusedAgent(value: NotchState): NotchSnapshot | null {
+  // The hub is not drawn yet, so an unfocused state falls back to the first agent.
+  const focused = value.focused
+    ? value.agents.find((agent) => agent.vendor === value.focused)
+    : value.agents[0];
+  return focused ?? null;
+}
+
+const VENDOR_NAMES: Record<AgentVendor, string> = { codex: "CODEX", claude: "CLAUDE" };
+
+function agentStatusColor(agent: NotchSnapshot): { color: string; rgb: string } {
+  if (agent.attention) return { color: "#e0a33e", rgb: "224, 163, 62" };
+  const claude = agent.vendor === "claude";
+  switch (agent.mode) {
+    case "thinking":
+      return claude ? { color: "#d4a27f", rgb: "212, 162, 127" } : { color: "#64a8ff", rgb: "100, 168, 255" };
+    case "working":
+      return claude ? { color: "#d97757", rgb: "217, 119, 87" } : { color: "#64a8ff", rgb: "100, 168, 255" };
+    case "waiting":
+      return { color: "#e0a33e", rgb: "224, 163, 62" };
+    case "complete":
+      return claude ? { color: "#8aa678", rgb: "138, 166, 120" } : { color: "#66e58e", rgb: "102, 229, 142" };
+    case "error":
+      return claude ? { color: "#c4564a", rgb: "196, 86, 74" } : { color: "#ff5b68", rgb: "255, 91, 104" };
+    default:
+      return claude ? { color: "#8a857b", rgb: "138, 133, 123" } : { color: "#8e8e93", rgb: "142, 142, 147" };
+  }
+}
+
+function hubPhaseText(agent: NotchSnapshot): string {
+  if (agent.attention) return ATTENTION_KIND_LABELS[agent.attention.kind];
+  const session = agent.sessions[0];
+  const elapsed = session ? formatDuration(sessionElapsedMs(session)) : null;
+  const phase = cleanDisplayText(agent.phase) || "대기 중";
+  return elapsed ? `${phase} · ${elapsed}` : phase;
+}
+
+/** Timeline wins when the agent reports one; otherwise fall back to the plan. */
+function gaugePlanProgress(timeline: TimelineStep[], plan: PlanStep[]): number {
+  const steps = timeline.length ? timeline : plan;
+  if (!steps.length) return 0;
+  const done = steps.filter((step) => step.status === "completed").length;
+  return done / steps.length;
+}
+
+function formatTokens(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value));
+}
+
+function renderSubagents(session: SessionProgress | null): void {
+  const agents = session?.subagents ?? [];
+  const show = snapshot.vendor === "claude" && agents.length > 0;
+  setHidden(elements.subagentCard, !show);
+  if (!show) {
+    subagentRenderKey = "";
+    return;
+  }
+
+  const running = agents.filter((agent) => agent.state === "running").length;
+  const total = agents.reduce((sum, agent) => sum + (agent.totalTokens ?? 0), 0);
+  setText(elements.subagentSummary, `${running}기 가동 · ${formatTokens(total || null)}`);
+
+  const nextKey = JSON.stringify(agents);
+  if (nextKey === subagentRenderKey) return;
+  subagentRenderKey = nextKey;
+
+  // Token share drives the bar width, so the panel answers "how much is this one
+  // costing me" at a glance rather than just listing names.
+  const peak = agents.reduce((max, agent) => Math.max(max, agent.totalTokens ?? 0), 0);
+  const fragment = document.createDocumentFragment();
+  for (const agent of agents.slice(0, 6)) {
+    const row = document.createElement("div");
+    row.className = "subagent-row";
+    row.dataset.state = agent.state;
+
+    const dot = document.createElement("span");
+    dot.className = "subagent-dot";
+
+    const bar = document.createElement("span");
+    bar.className = "subagent-bar";
+    const fill = document.createElement("i");
+    fill.className = "subagent-fill";
+    fill.style.width = `${peak > 0 ? Math.round(((agent.totalTokens ?? 0) / peak) * 100) : 0}%`;
+    const name = document.createElement("span");
+    name.className = "subagent-name";
+    name.textContent = agent.label || agent.agentType;
+    name.title = `${agent.agentType}${agent.durationMs ? ` · ${formatDuration(agent.durationMs)}` : ""}`;
+    bar.append(fill, name);
+    if (agent.model) {
+      const model = document.createElement("span");
+      model.className = "subagent-model";
+      model.textContent = agent.model;
+      bar.append(model);
+    }
+
+    const tokens = document.createElement("span");
+    tokens.className = "subagent-tokens";
+    tokens.textContent = formatTokens(agent.totalTokens);
+
+    row.append(dot, bar, tokens);
+    fragment.append(row);
+  }
+  elements.subagentList.replaceChildren(fragment);
+}
+
+function renderHub(): void {
+  const showing = state.focused === null && state.agents.length > 1;
+  setHidden(elements.agentHub, !showing);
+  if (!showing) return;
+
+  const key = JSON.stringify(state.agents.map((agent) => [
+    agent.vendor, agent.mode, agent.attention?.kind ?? null, hubPhaseText(agent),
+  ]));
+  if (key === hubRenderKey) return;
+  hubRenderKey = key;
+
+  const fragment = document.createDocumentFragment();
+  state.agents.forEach((agent, index) => {
+    if (index > 0) {
+      const divider = document.createElement("span");
+      divider.className = "hub-divider";
+      fragment.append(divider);
+    }
+    const tone = agentStatusColor(agent);
+    const pod = document.createElement("button");
+    pod.type = "button";
+    pod.className = "hub-pod";
+    pod.dataset.vendor = agent.vendor;
+    if (agent.attention) pod.dataset.attention = "true";
+    pod.style.setProperty("--pod-color", tone.color);
+    pod.style.setProperty("--pod-rgb", tone.rgb);
+    pod.append(createAgentMark(agent.vendor, 26));
+
+    const copy = document.createElement("span");
+    copy.className = "hub-copy";
+    const name = document.createElement("span");
+    name.className = "hub-name";
+    name.textContent = VENDOR_NAMES[agent.vendor];
+    const phase = document.createElement("span");
+    phase.className = "hub-phase";
+    phase.textContent = hubPhaseText(agent);
+    copy.append(name, phase);
+    pod.append(copy);
+
+    pod.setAttribute("aria-label", `${VENDOR_NAMES[agent.vendor]} 노치 열기. ${hubPhaseText(agent)}.`);
+    pod.addEventListener("click", () => void window.codexNotch.focusAgent(agent.vendor));
+    fragment.append(pod);
+  });
+  elements.agentHub.replaceChildren(fragment);
+}
+
+function applyState(next: NotchState): void {
+  state = next;
+  const agent = focusedAgent(next);
+  snapshot = agent ?? { ...EMPTY_SNAPSHOT };
+  setData(document.body, "vendor", snapshot.vendor);
+  setData(document.body, "hub", String(next.focused === null && next.agents.length > 1));
+  setData(document.body, "multi", String(next.agents.length > 1));
 }
 
 function refreshElapsedTexts(): void {
@@ -1380,6 +1626,14 @@ elements.sessionsToggle.addEventListener("click", (event) => {
   void setExpanded(!expanded);
 });
 elements.foldToggle.addEventListener("click", () => void setFolded(!folded));
+elements.brand.addEventListener("click", (event) => {
+  // With a second agent present the mark is the way back to the hub; with one
+  // agent it keeps its old behaviour of opening the notch.
+  if (state.agents.length < 2) return;
+  event.stopPropagation();
+  void window.codexNotch.focusAgent(null);
+});
+
 elements.activityToggle.addEventListener("click", activateActivitySurface);
 // The keyboard control is #status-core; the surrounding surface is a mouse-only
 // convenience target so no button ends up nested inside another one.
@@ -1472,11 +1726,11 @@ window.addEventListener("keydown", (event) => {
 
 window.addEventListener("resize", scheduleContentFit);
 
-window.codexNotch.onSnapshot((next) => {
-  const signature = snapshotContentSignature(next);
-  const elapsedOnly = signature === snapshotSignature;
-  snapshot = next;
-  snapshotSignature = signature;
+window.codexNotch.onState((next) => {
+  const signature = stateContentSignature(next);
+  const elapsedOnly = signature === stateSignature;
+  applyState(next);
+  stateSignature = signature;
   if (elapsedOnly) {
     refreshElapsedTexts();
     return;
@@ -1515,8 +1769,8 @@ void refreshModels();
 window.setInterval(() => void refreshModels(false), MODEL_REFRESH_MS);
 window.setInterval(refreshMinuteTexts, MINUTE_TEXT_REFRESH_MS);
 
-void window.codexNotch.getSnapshot().then((initial) => {
-  snapshot = initial;
-  snapshotSignature = snapshotContentSignature(initial);
+void window.codexNotch.getState().then((initial) => {
+  applyState(initial);
+  stateSignature = stateContentSignature(initial);
   render();
 });

@@ -5,17 +5,18 @@ import type {
   InstructionResult,
   InstructionStatus,
   ModelOption,
-  NotchSnapshot,
+  NotchState,
   NotchViewState,
 } from "../shared/contracts";
 
 const api: CodexNotchApi = {
-  getSnapshot: () => ipcRenderer.invoke("notch:get-snapshot") as Promise<NotchSnapshot>,
-  onSnapshot: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, snapshot: NotchSnapshot) => listener(snapshot);
-    ipcRenderer.on("notch:snapshot", handler);
-    return () => ipcRenderer.removeListener("notch:snapshot", handler);
+  getState: () => ipcRenderer.invoke("notch:get-state") as Promise<NotchState>,
+  onState: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: NotchState) => listener(state);
+    ipcRenderer.on("notch:state", handler);
+    return () => ipcRenderer.removeListener("notch:state", handler);
   },
+  focusAgent: (vendor) => ipcRenderer.invoke("notch:focus-agent", vendor) as Promise<void>,
   getModels: (force = false) =>
     ipcRenderer.invoke("notch:get-models", force) as Promise<ModelOption[]>,
   sendInstruction: (request) =>

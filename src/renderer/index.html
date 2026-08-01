@@ -10,14 +10,15 @@
   <body data-mode="idle" data-attention="none">
     <main id="notch" class="notch">
       <header class="notch-bar">
+        <div id="agent-hub" class="agent-hub" role="group" aria-label="에이전트 선택" hidden></div>
+
         <button id="sessions-toggle" class="sessions-toggle" type="button" aria-label="최근 Codex 작업 보기">
           <span class="chevron">&#8249;</span>
           <span id="session-count" class="session-count">0</span>
         </button>
 
         <div id="activity-toggle" class="activity-toggle">
-          <div class="brand" aria-label="Codex Notch">
-            <img src="./codex-logo.png" alt="" aria-hidden="true" />
+          <div class="brand" aria-label="에이전트 노치">
             <button id="model-toggle" class="model-toggle" type="button" aria-label="모델과 EFFORT 선택" aria-expanded="false">
               <span aria-hidden="true"></span>
             </button>
@@ -65,6 +66,7 @@
           </div>
           <p>완료 작업은 바로 계속하고, 진행 중이면 다음 턴에 적용</p>
         </section>
+        <div class="bar-progress" aria-hidden="true"><i id="bar-progress-fill"></i></div>
       </header>
 
       <button id="fold-toggle" class="fold-toggle" type="button" aria-label="노치 숨기기">
@@ -113,6 +115,14 @@
             </div>
           </div>
 
+          <section id="subagent-card" class="subagent-card" aria-label="서브에이전트 편성" hidden>
+            <div class="subagent-heading">
+              <span class="eyebrow">서브에이전트 편성</span>
+              <span id="subagent-summary" class="subagent-summary"></span>
+            </div>
+            <div id="subagent-list" class="subagent-list"></div>
+          </section>
+
           <section id="artifacts-card" class="artifacts-card" aria-label="산출물" hidden>
             <div class="artifacts-heading">
               <div>
@@ -147,6 +157,7 @@
     </main>
     <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="alert-region" class="sr-only" role="alert" aria-atomic="true"></div>
+    <script src="./agent-marks.js"></script>
     <script src="./liquid-gauge.js"></script>
     <script src="./app.js"></script>
   </body>

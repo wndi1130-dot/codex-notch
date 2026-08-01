@@ -30,6 +30,10 @@ function session(
     parentThreadId,
     access: origin === "desktop" ? "direct" : "localOnly",
     openThreadId: origin === "desktop" ? threadId : null,
+    subagents: [],
+    timeline: [],
+    contextUsed: null,
+    tokensUsed: null,
     ...overrides,
   };
 }

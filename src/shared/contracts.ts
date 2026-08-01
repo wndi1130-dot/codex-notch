@@ -1,3 +1,6 @@
+/** Which agent a session belongs to. The notch aggregates one snapshot per vendor. */
+export type AgentVendor = "codex" | "claude";
+
 export type NotchMode = "idle" | "thinking" | "working" | "waiting" | "complete" | "error";
 export type SessionOrigin = "desktop" | "external" | "subagent" | "unknown";
 export type SessionAccess = "direct" | "parent" | "localOnly";
@@ -57,6 +60,31 @@ export interface AttentionRequest {
   openThreadId?: string | null;
 }
 
+/**
+ * One dispatched subagent. Codex leaves subtasks as their own sessions, so this
+ * stays empty there; Claude records type, model, tokens and tool counts on the
+ * Agent tool result, which is what the roster panel reads.
+ */
+export interface SubagentUse {
+  id: string;
+  label: string;
+  agentType: string;
+  model: string | null;
+  state: "running" | "completed" | "failed";
+  startedAt: number | null;
+  durationMs: number | null;
+  totalTokens: number | null;
+  toolUseCount: number | null;
+}
+
+/** A step the agent has passed through, in the order it happened. */
+export interface TimelineStep {
+  id: string;
+  label: string;
+  status: "pending" | "inProgress" | "completed";
+  at: number | null;
+}
+
 export interface SessionProgress {
   threadId: string;
   title: string;
@@ -77,9 +105,17 @@ export interface SessionProgress {
   parentThreadId: string | null;
   access: SessionAccess;
   openThreadId: string | null;
+  subagents: SubagentUse[];
+  timeline: TimelineStep[];
+  /** Fraction of the model's context window already occupied, when it is knowable. */
+  contextUsed: number | null;
+  tokensUsed: number | null;
 }
 
 export interface NotchSnapshot {
+  vendor: AgentVendor;
+  /** False when the agent is not installed or has never been seen on this machine. */
+  present: boolean;
   connected: boolean;
   primarySessionId: string | null;
   mode: NotchMode;
@@ -90,6 +126,16 @@ export interface NotchSnapshot {
   sessions: SessionProgress[];
   artifacts: ArtifactView[];
   rateLimits: RateLimitView[];
+  updatedAt: number;
+}
+
+/**
+ * What the window draws. `focused` is null while the hub is showing both agents
+ * side by side; clicking a logo focuses that vendor and swaps the whole skin.
+ */
+export interface NotchState {
+  agents: NotchSnapshot[];
+  focused: AgentVendor | null;
   updatedAt: number;
 }
 
@@ -143,8 +189,9 @@ export interface InstructionStatus {
 }
 
 export interface CodexNotchApi {
-  getSnapshot(): Promise<NotchSnapshot>;
-  onSnapshot(listener: (snapshot: NotchSnapshot) => void): () => void;
+  getState(): Promise<NotchState>;
+  onState(listener: (state: NotchState) => void): () => void;
+  focusAgent(vendor: AgentVendor | null): Promise<void>;
   getModels(force?: boolean): Promise<ModelOption[]>;
   sendInstruction(request: InstructionRequest): Promise<InstructionResult>;
   onInstructionStatus(listener: (status: InstructionStatus) => void): () => void;
@@ -159,16 +206,22 @@ export interface CodexNotchApi {
 
 export const EMPTY_DIFF: DiffSummary = { added: 0, removed: 0, files: 0 };
 
-export const EMPTY_SNAPSHOT: NotchSnapshot = {
-  connected: false,
-  primarySessionId: null,
-  mode: "idle",
-  phase: "Ready",
-  detail: "Waiting for Codex activity",
-  elapsedMs: 0,
-  attention: null,
-  sessions: [],
-  artifacts: [],
-  rateLimits: [],
-  updatedAt: 0,
-};
+export function emptySnapshot(vendor: AgentVendor): NotchSnapshot {
+  return {
+    vendor,
+    present: false,
+    connected: false,
+    primarySessionId: null,
+    mode: "idle",
+    phase: "Ready",
+    detail: "Waiting for agent activity",
+    elapsedMs: 0,
+    attention: null,
+    sessions: [],
+    artifacts: [],
+    rateLimits: [],
+    updatedAt: 0,
+  };
+}
+
+export const EMPTY_STATE: NotchState = { agents: [], focused: null, updatedAt: 0 };

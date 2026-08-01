@@ -42,7 +42,12 @@ test("wires the gauge so the liquid is the limit and the ring is the plan", asyn
   const app = await renderer("app.js");
 
   assert.match(app, /createLiquidGauge\(\{\s*vessel:\s*"circle"/);
-  assert.match(app, /limitGauge\.setLevel\(rate \? remaining \/ 100 : 0\)/);
+  assert.match(app, /limitGauge\.setLevel\(hasGauge \? remaining \/ 100 : 0\)/);
+  // Codex has a real quota; Claude has none locally, so its gauge carries the
+  // context headroom instead. Both must still read as "how much is left".
+  assert.match(app, /const claudeGauge = snapshot\.vendor === "claude"/);
+  assert.match(app, /1 - displaySession\.contextUsed/);
+  assert.match(app, /useGaugeVessel\(claudeGauge \? "well" : "circle"\)/);
   assert.match(app, /limitGauge\.setArc\(/);
   assert.match(app, /step\.status === "completed"/);
   assert.match(app, /limitGauge\.setActive\(liquidActiveSessions > 0\)/);

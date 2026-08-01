@@ -163,6 +163,13 @@ test("extracts plan progress and patch statistics without retaining patch text",
   ]);
   assert.deepEqual(parsed.session.diff, { added: 3, removed: 1, files: 2 });
   assert.equal(parsed.session.detail.includes("one"), false);
+  assert.deepEqual(parsed.session.timeline, [
+    { id: "plan-0", label: "Inspect", status: "completed", at: null },
+    { id: "plan-1", label: "Build", status: "inProgress", at: null },
+  ]);
+  assert.deepEqual(parsed.session.subagents, []);
+  assert.equal(parsed.session.contextUsed, null);
+  assert.equal(parsed.session.tokensUsed, null);
 });
 
 test("counts only completed patch events and de-duplicates changed files", () => {

@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ArtifactView, NotchSnapshot, RateLimitView, SessionProgress } from "../../shared/contracts";
-import { EMPTY_SNAPSHOT } from "../../shared/contracts";
+import { emptySnapshot } from "../../shared/contracts";
 import { ATTENTION_PRIORITY } from "./attention";
 import {
   ArtifactCache,
@@ -257,8 +258,12 @@ export class CodexService extends EventEmitter {
   readonly #store: JsonlSessionStore;
   readonly #rateCache: RateLimitCacheStore;
   readonly #artifactCache: ArtifactCacheStore;
-  #snapshot: NotchSnapshot = { ...EMPTY_SNAPSHOT };
+  #snapshot: NotchSnapshot = emptySnapshot("codex");
   #snapshotSignature = "";
+  // Whether Codex has ever run on this machine. The directory is probed once at
+  // construction — a per-tick stat would buy nothing — and any observed rollout
+  // promotes it, which covers a first install made while the notch was running.
+  #present = false;
   #ticker: NodeJS.Timeout | null = null;
   #liveRateLimits: RateLimitView[] = [];
   #liveRateLimitsAt = 0;
@@ -277,6 +282,8 @@ export class CodexService extends EventEmitter {
     this.#store = store;
     this.#rateCache = rateCache;
     this.#artifactCache = artifactCache;
+    this.#present = existsSync(this.#store.root);
+    this.#snapshot = { ...this.#snapshot, present: this.#present };
     this.#artifacts = this.#artifactCache.load();
     const cached = this.#rateCache.load();
     if (cached) {
@@ -369,6 +376,7 @@ export class CodexService extends EventEmitter {
   #rebuild(): void {
     const now = Date.now();
     const parsed = this.#store.snapshots();
+    if (parsed.length) this.#present = true;
     const resolvedSessions = resolveSessionAccess(parsed.map((entry) => entry.session));
     const observedArtifacts = eligibleArtifactObservations(
       this.#artifacts,
@@ -401,6 +409,8 @@ export class CodexService extends EventEmitter {
     const artifacts = this.#artifacts.slice(0, SNAPSHOT_ARTIFACT_LIMIT);
     const next: NotchSnapshot = primary
       ? {
+          vendor: "codex",
+          present: this.#present,
           connected: true,
           primarySessionId: primary.threadId,
           mode: primary.mode,
@@ -414,7 +424,8 @@ export class CodexService extends EventEmitter {
           updatedAt: now,
         }
       : {
-          ...EMPTY_SNAPSHOT,
+          ...emptySnapshot("codex"),
+          present: this.#present,
           connected: parsed.length > 0,
           artifacts,
           rateLimits,

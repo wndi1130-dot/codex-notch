@@ -36,6 +36,10 @@ function sessionWithArtifact(filePath: string, exists = true): SessionProgress {
     parentThreadId: null,
     access: "direct",
     openThreadId: "019fa6ce-9c15-7193-bc3b-6392929dc91a",
+    subagents: [],
+    timeline: [],
+    contextUsed: null,
+    tokensUsed: null,
   };
 }
 

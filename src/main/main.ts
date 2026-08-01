@@ -13,13 +13,17 @@ import {
   Tray,
 } from "electron";
 import type {
+  AgentVendor,
   InstructionRequest,
   InstructionStatus,
   NotchSnapshot,
+  NotchState,
   NotchViewState,
 } from "../shared/contracts";
 import { InstructionController } from "./codex/instruction-controller";
 import { CodexService } from "./codex/codex-service";
+import { ClaudeService } from "./claude/claude-service";
+import { buildNotchState, notchStateSignature } from "./notch-state";
 import {
   loginLaunchSpec,
   shouldLaunchCodex,
@@ -63,7 +67,14 @@ let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
+const claudeService = new ClaudeService();
 const instructionController = new InstructionController(codexService);
+// One slot per agent. Codex fills its own; the Claude service takes the other.
+const agentSnapshots = new Map<AgentVendor, NotchSnapshot>();
+// What the user picked, not what is drawn — a forced single-agent focus is never
+// written back here, or adding the second agent would skip the hub.
+let focusedVendor: AgentVendor | null = null;
+let lastStateSignature = "";
 
 interface NotchPreferences {
   launchAtLogin: boolean;
@@ -119,6 +130,27 @@ function instructionRequest(value: unknown): InstructionRequest {
     model: request.model as string,
     effort: request.effort as string,
   };
+}
+
+function agentVendor(value: unknown): AgentVendor | null {
+  return value === "codex" || value === "claude" ? value : null;
+}
+
+function notchState(): NotchState {
+  return buildNotchState(agentSnapshots, focusedVendor, Date.now());
+}
+
+function publishNotchState(): void {
+  const state = notchState();
+  // A focused agent that disappeared drops the pick for good, so a later reinstall
+  // returns to the hub instead of silently reclaiming the window.
+  if (focusedVendor && !state.agents.some((agent) => agent.vendor === focusedVendor)) {
+    focusedVendor = null;
+  }
+  const signature = notchStateSignature(state);
+  if (signature === lastStateSignature) return;
+  lastStateSignature = signature;
+  mainWindow?.webContents.send("notch:state", state);
 }
 
 function companionRuntime(argv: readonly string[] = process.argv): CompanionRuntime {
@@ -519,13 +551,21 @@ if (!singleInstance) {
     notifier = new NotchNotifier((threadId) => void openThread(threadId));
 
     codexService.on("snapshot", (snapshot: NotchSnapshot) => {
-      mainWindow?.webContents.send("notch:snapshot", snapshot);
+      agentSnapshots.set(snapshot.vendor, snapshot);
+      publishNotchState();
       notifier?.handle(snapshot);
     });
     instructionController.on("status", (status: InstructionStatus) => {
       mainWindow?.webContents.send("notch:instruction-status", status);
     });
+    claudeService.on("snapshot", (snapshot: NotchSnapshot) => {
+      agentSnapshots.set(snapshot.vendor, snapshot);
+      publishNotchState();
+    });
+    agentSnapshots.set("codex", codexService.snapshot());
+    agentSnapshots.set("claude", claudeService.snapshot());
     codexService.start();
+    claudeService.start();
     startWindowGuard();
     launchCodexCompanion(process.argv);
 
@@ -535,7 +575,11 @@ if (!singleInstance) {
     powerMonitor.on("resume", () => enforceWindowPresence());
     powerMonitor.on("unlock-screen", () => enforceWindowPresence());
 
-    ipcMain.handle("notch:get-snapshot", () => codexService.snapshot());
+    ipcMain.handle("notch:get-state", () => notchState());
+    ipcMain.handle("notch:focus-agent", (_event, value: unknown) => {
+      focusedVendor = agentVendor(value);
+      publishNotchState();
+    });
     ipcMain.handle("notch:get-models", (_event, force: unknown) =>
       instructionController.models(force === true));
     ipcMain.handle("notch:send-instruction", (_event, value: unknown) =>
@@ -595,6 +639,7 @@ if (!singleInstance) {
     notifier?.dispose();
     notifier = null;
     codexService.stop();
+    claudeService.stop();
     instructionController.dispose();
     tray?.destroy();
     tray = null;

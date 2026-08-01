@@ -9,6 +9,7 @@ import type {
   PlanStep,
   RateLimitView,
   SessionProgress,
+  TimelineStep,
 } from "../../shared/contracts";
 import { EMPTY_DIFF } from "../../shared/contracts";
 import { classifyAttentionRequest } from "./attention";
@@ -144,6 +145,17 @@ function parsePlan(input: string): PlanStep[] {
   } catch {
     return [];
   }
+}
+
+// A rollout only records ordered progress as plan steps, and none of them carry
+// a timestamp of their own, so the timeline mirrors the plan with a null clock.
+function timelineFromPlan(plan: PlanStep[]): TimelineStep[] {
+  return plan.map((step, index) => ({
+    id: `plan-${index}`,
+    label: step.label,
+    status: step.status,
+    at: null,
+  }));
 }
 
 function diffLineCounts(input: string): { added: number; removed: number } {
@@ -368,6 +380,12 @@ function createParseState(filePath: string, modifiedAt: number): ParseState {
       parentThreadId: null,
       access: "localOnly",
       openThreadId: null,
+      // Codex spawns subtasks as their own rollouts, so a session never carries a
+      // subagent roster, and a rollout never states its context or token usage.
+      subagents: [],
+      timeline: [],
+      contextUsed: null,
+      tokensUsed: null,
     },
     rateLimits: [],
     legacyDiff: { ...EMPTY_DIFF },
@@ -593,6 +611,7 @@ function finalizeParseState(state: ParseState, now: number): ParsedSession {
     artifacts: [...state.artifactCandidates.values()]
       .sort((left, right) => right.updatedAt - left.updatedAt || left.name.localeCompare(right.name))
       .slice(0, MAX_SESSION_ARTIFACTS),
+    timeline: timelineFromPlan(state.session.plan),
   };
 
   if (session.mode === "complete" && session.completedAt && now - session.completedAt > COMPLETE_HOLD_MS) {
@@ -775,6 +794,11 @@ export class JsonlSessionStore extends EventEmitter {
     super();
     this.#root = root;
     this.#titleStore = titleStore;
+  }
+
+  /** The rollout directory itself is the evidence that Codex was ever installed here. */
+  get root(): string {
+    return this.#root;
   }
 
   start(intervalMs = ACTIVE_POLL_INTERVAL_MS): void {
