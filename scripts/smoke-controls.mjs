@@ -2,7 +2,8 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const port = Number(process.argv[2] ?? 9223);
-const outputPath = path.resolve(process.argv[3] ?? "codex-notch-controls.png");
+// Screenshots land beside the other smoke captures rather than in the repo root.
+const outputPath = path.resolve(process.argv[3] ?? ".codex/codex-notch-controls.png");
 const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
 const target = targets.find((candidate) => candidate.title === "Codex Notch");
 if (!target?.webSocketDebuggerUrl) throw new Error("Codex Notch debug target was not found");
@@ -69,6 +70,16 @@ const result = await evaluate(`(async () => {
     elapsedMs: 30_000,
     attention: null,
     artifacts: [],
+    // Pinned because the drawer layout asserted below depends on how many rate
+    // rows are drawn, and the live agent's quota list changes underneath a run.
+    rateLimits: [{
+      id: "codex:weekly",
+      label: "Codex · weekly",
+      usedPercent: 18,
+      remainingPercent: 82,
+      resetsAt: now + 3_600_000,
+      windowMinutes: 10_080
+    }],
     sessions: [{
       threadId,
       title: "제어 표면 점검",

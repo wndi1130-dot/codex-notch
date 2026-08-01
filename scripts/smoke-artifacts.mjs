@@ -98,7 +98,17 @@ try {
       phase: session.phase,
       detail: session.detail,
       sessions: [session],
-      artifacts: []
+      artifacts: [],
+      // The block heights asserted below shift with the number of rate rows, so
+      // the quota list is pinned rather than inherited from the live agent.
+      rateLimits: [{
+        id: "codex:weekly",
+        label: "Codex · weekly",
+        usedPercent: 18,
+        remainingPercent: 82,
+        resetsAt: now + 3_600_000,
+        windowMinutes: 10_080
+      }]
     };
     const savedRender = initial.render;
     render = () => {

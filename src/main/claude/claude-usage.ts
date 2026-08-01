@@ -62,25 +62,52 @@ export function parseUsagePanel(output: string, now: number): RateLimitView[] {
     });
   }
 
-  // Several weekly buckets can be printed at once — an overall one and a
-  // per-model one. The tightest bucket is the one that will actually stop work,
-  // so it is the one the notch shows.
-  let tightest: RateLimitView | null = null;
+  // Every weekly bucket is kept: the overall one is what the gauge shows, and a
+  // per-model bucket matters when the session is actually running that model.
+  const weekly: RateLimitView[] = [];
   for (const match of output.matchAll(WEEK_LINE)) {
+    const name = match[1]!.trim();
     const used = Math.max(0, Math.min(100, Number(match[2])));
-    const candidate: RateLimitView = {
-      id: `claude:weekly:${match[1]!.trim().toLowerCase().replace(/\s+/gu, "-")}`,
-      label: `Claude · ${match[1]!.trim()}`,
+    weekly.push({
+      id: `claude:weekly:${name.toLowerCase().replace(/\s+/gu, "-")}`,
+      label: `Claude · ${name}`,
       usedPercent: used,
       remainingPercent: 100 - used,
       resetsAt: parseResetStamp(match[3], now),
       windowMinutes: WEEK_WINDOW_MINUTES,
-    };
-    if (!tightest || candidate.usedPercent > tightest.usedPercent) tightest = candidate;
+    });
   }
-  if (tightest) rates.push(tightest);
+  // Overall first — `primaryRate()` takes the first weekly it finds, and the
+  // weekly ceiling is the number the user asked the notch to carry.
+  weekly.sort((left, right) => Number(isOverallWeekly(right)) - Number(isOverallWeekly(left)));
+  return [...weekly, ...rates];
+}
 
-  return rates;
+/** `Current week (all models)` rather than a single model's slice of it. */
+export function isOverallWeekly(rate: RateLimitView): boolean {
+  return rate.id === "claude:weekly:all-models";
+}
+
+/**
+ * Keeps the overall weekly ceiling, plus the bucket for the model this session
+ * is actually running — a Fable session burns a Fable-only allowance that the
+ * overall number does not show.
+ */
+export function selectClaudeRates(rates: RateLimitView[], model: string | null): RateLimitView[] {
+  const modelId = (model ?? "").toLowerCase();
+  const chosen: RateLimitView[] = [];
+  for (const rate of rates) {
+    if (rate.windowMinutes !== WEEK_WINDOW_MINUTES) continue;
+    if (isOverallWeekly(rate)) {
+      chosen.push(rate);
+      continue;
+    }
+    const name = rate.id.slice("claude:weekly:".length);
+    if (name && modelId.includes(name)) chosen.push(rate);
+  }
+  const session = rates.find((rate) => rate.id === "claude:session");
+  if (session) chosen.push(session);
+  return chosen;
 }
 
 export interface ClaudeUsageReaderOptions {

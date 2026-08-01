@@ -5,6 +5,7 @@ import {
   parseResetStamp,
   parseUsagePanel,
   resolveClaudeCommand,
+  selectClaudeRates,
 } from "../src/main/claude/claude-usage";
 
 // Captured verbatim from `claude -p "/usage" --no-session-persistence` on Windows.
@@ -21,21 +22,32 @@ const PANEL = [
 
 const NOW = new Date(2026, 7, 1, 12, 0, 0).getTime();
 
-test("reads the session and the tightest weekly bucket from the usage panel", () => {
+test("reads every bucket and puts the overall weekly ceiling first", () => {
   const rates = parseUsagePanel(PANEL, NOW);
 
-  assert.equal(rates.length, 2);
-  const session = rates[0]!;
-  assert.equal(session.id, "claude:session");
+  // The gauge takes the first weekly it finds, so the overall ceiling leads.
+  assert.equal(rates[0]!.id, "claude:weekly:all-models");
+  assert.equal(rates[0]!.usedPercent, 97);
+  assert.equal(rates[1]!.id, "claude:weekly:fable");
+  assert.equal(rates[1]!.usedPercent, 100);
+
+  const session = rates.find((rate) => rate.id === "claude:session")!;
   assert.equal(session.usedPercent, 31);
   assert.equal(session.remainingPercent, 69);
   assert.equal(session.windowMinutes, 300);
+});
 
-  // Two weekly buckets are printed; the one that will actually stop work wins.
-  const weekly = rates[1]!;
-  assert.equal(weekly.usedPercent, 100);
-  assert.match(weekly.label, /Fable/);
-  assert.equal(weekly.windowMinutes, 7 * 24 * 60);
+test("shows a model's own weekly slice only while that model is running", () => {
+  const rates = parseUsagePanel(PANEL, NOW);
+
+  const onFable = selectClaudeRates(rates, "claude-fable-5").map((rate) => rate.id);
+  assert.deepEqual(onFable, ["claude:weekly:all-models", "claude:weekly:fable", "claude:session"]);
+
+  // An Opus session burns no Fable allowance, so that row would be noise.
+  const onOpus = selectClaudeRates(rates, "claude-opus-5").map((rate) => rate.id);
+  assert.deepEqual(onOpus, ["claude:weekly:all-models", "claude:session"]);
+  assert.deepEqual(selectClaudeRates(rates, null).map((rate) => rate.id),
+    ["claude:weekly:all-models", "claude:session"]);
 });
 
 test("resolves reset stamps and rolls a past month into next year", () => {
@@ -83,7 +95,7 @@ test("returns nothing when the CLI is missing or refuses, and never probes twice
   const [a, b] = await Promise.all([first, second]);
   // Each probe spawns a process, so overlapping calls must share one.
   assert.equal(probes, 1);
-  assert.equal(a.length, 2);
+  assert.equal(a.length, 3);
   assert.deepEqual(a, b);
 });
 

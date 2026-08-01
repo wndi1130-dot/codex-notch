@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { ClaudeUsageReader } from "./claude-usage";
+import { ClaudeUsageReader, selectClaudeRates } from "./claude-usage";
 import path from "node:path";
 import type { ArtifactView, NotchSnapshot, SessionProgress } from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
@@ -139,7 +139,7 @@ export class ClaudeService extends EventEmitter {
           attention: primary.attention,
           sessions,
           artifacts,
-          rateLimits: this.#rateLimits,
+          rateLimits: selectClaudeRates(this.#rateLimits, primary.model),
           updatedAt: now,
         }
       : {

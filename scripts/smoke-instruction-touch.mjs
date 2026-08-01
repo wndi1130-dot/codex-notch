@@ -102,6 +102,16 @@ const initial = await evaluate(`(async () => {
     elapsedMs: 45_000,
     attention: null,
     artifacts: [],
+    // The click points below are read off the laid-out drawer, so the number of
+    // rate rows is pinned instead of inherited from whichever agent is live.
+    rateLimits: [{
+      id: "codex:weekly",
+      label: "Codex · weekly",
+      usedPercent: 18,
+      remainingPercent: 82,
+      resetsAt: now + 3_600_000,
+      windowMinutes: 10_080
+    }],
     sessions: [{
       threadId,
       title: "지시 입력 점검",
