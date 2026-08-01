@@ -44,6 +44,7 @@ const elements = {
   agentHub: document.querySelector<HTMLElement>("#agent-hub")!,
   brand: document.querySelector<HTMLElement>(".brand")!,
   barProgress: document.querySelector<HTMLElement>("#bar-progress-fill")!,
+  footerNote: document.querySelector<HTMLElement>("#footer-note")!,
   subagentCard: document.querySelector<HTMLElement>("#subagent-card")!,
   subagentSummary: document.querySelector<HTMLElement>("#subagent-summary")!,
   subagentList: document.querySelector<HTMLElement>("#subagent-list")!,
@@ -261,6 +262,29 @@ let limitGaugeVessel: LiquidVessel = "circle";
 elements.limitRing.prepend(limitGauge.element);
 
 let brandVendor: AgentVendor | null = null;
+let switchVendor: AgentVendor | null = null;
+const vendorSwitch = document.createElement("button");
+vendorSwitch.type = "button";
+vendorSwitch.className = "vendor-switch";
+vendorSwitch.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (switchVendor) void window.codexNotch.focusAgent(switchVendor);
+});
+elements.brand.append(vendorSwitch);
+
+/** Offers the agent the user is not looking at, so one click crosses over. */
+function useVendorSwitch(current: AgentVendor): void {
+  const other = state.agents.find((agent) => agent.vendor !== current);
+  const next = other?.vendor ?? null;
+  if (next === switchVendor) return;
+  switchVendor = next;
+  vendorSwitch.replaceChildren();
+  if (!next) return;
+  vendorSwitch.append(createAgentMark(next, 12));
+  const name = VENDOR_NAMES[next];
+  vendorSwitch.title = `${name} 노치로 전환`;
+  vendorSwitch.setAttribute("aria-label", `${name} 노치로 전환`);
+}
 
 function useBrandMark(vendor: AgentVendor): void {
   if (vendor === brandVendor) return;
@@ -1365,6 +1389,10 @@ function render(): void {
   const liquidActiveSessions = hasGauge && remaining > 0.01 ? activeLiquidSessionCount() : 0;
   const gaugePlan = displaySession?.plan ?? [];
   useBrandMark(snapshot.vendor);
+  useVendorSwitch(snapshot.vendor);
+  setText(elements.footerNote, snapshot.vendor === "claude"
+    ? "로컬 세션 감지 · 지시는 선택한 Claude 작업의 다음 턴으로"
+    : "로컬 세션 감지 · 지시는 선택한 Codex 작업으로 전송");
   useGaugeVessel(claudeGauge ? "well" : "circle");
   // Claude carries session progress on the bar's underline instead of the ring.
   const barDone = gaugePlanProgress(displaySession?.timeline ?? [], gaugePlan);
@@ -1509,6 +1537,10 @@ function renderSubagents(session: SessionProgress | null): void {
   const agents = session?.subagents ?? [];
   const show = snapshot.vendor === "claude" && agents.length > 0;
   setHidden(elements.subagentCard, !show);
+  // The roster is the Claude notch's own panel and it competes with artifacts
+  // for the same strip of drawer. Both at once overflows, and the roster is the
+  // one the user opened the Claude side to see.
+  setData(document.body, "subagents", String(show));
   if (!show) {
     subagentRenderKey = "";
     return;
@@ -1526,7 +1558,7 @@ function renderSubagents(session: SessionProgress | null): void {
   // costing me" at a glance rather than just listing names.
   const peak = agents.reduce((max, agent) => Math.max(max, agent.totalTokens ?? 0), 0);
   const fragment = document.createDocumentFragment();
-  for (const agent of agents.slice(0, 6)) {
+  for (const agent of agents) {
     const row = document.createElement("div");
     row.className = "subagent-row";
     row.dataset.state = agent.state;

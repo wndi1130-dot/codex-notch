@@ -721,11 +721,14 @@ body.expanded .drawer {
   gap: 12px;
 }
 
+/* One label size and one gap under it everywhere, so cards of different heights
+   still start on the same rhythm. */
 .eyebrow {
   color: var(--mode-signal);
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.12em;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  line-height: 1;
 }
 
 h2 {
@@ -961,37 +964,37 @@ body.subtask-only .activity-panel {
   gap: 10px;
 }
 
-body.subtask-only .reasoning-card {
-  min-height: 62px;
-}
+
 
 .activity-panel {
   display: flex;
+  min-height: 0;
   flex-direction: column;
   gap: 10px;
   padding-right: 20px;
   padding-left: 20px;
 }
 
-.activity-card {
+.activity-card,
+.subagent-card {
   contain: layout paint;
-  padding: 14px;
+  padding: 13px 15px 14px;
   border: 1px solid var(--line);
   border-radius: 18px;
   background: var(--panel);
 }
 
-.reasoning-card {
-  min-height: 62px;
-}
-
+/* Block layout on purpose: the body is a `-webkit-box` line clamp, and a flex
+   parent leaves that box with no resolved height, which blanks the card. The
+   balance comes from the card padding and this margin instead. */
 .reasoning-card p {
   display: -webkit-box;
-  margin: 8px 0 0;
+  margin: 9px 0 1px;
   overflow: hidden;
+  padding-bottom: 2px;
   color: rgba(255, 255, 255, 0.84);
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.55;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -1209,16 +1212,15 @@ body.has-artifacts .activity-panel {
   padding-bottom: 14px;
 }
 
+/* No `overflow: hidden` here — the clamped paragraph already hides its own
+   overflow, and clipping at the card cut the descenders off the single line. */
 body.has-artifacts .reasoning-card {
   box-sizing: border-box;
-  height: 50px;
-  min-height: 50px;
-  overflow: hidden;
-  padding: 10px 12px;
+  padding: 11px 15px 13px;
 }
 
 body.has-artifacts .reasoning-card p {
-  margin-top: 5px;
+  margin-top: 7px;
   -webkit-line-clamp: 1;
 }
 
@@ -2130,17 +2132,24 @@ body[data-multi="true"] .brand {
 /* Codex leaves subtasks as sessions in the left column; Claude reports them on
    the Agent tool result, so they get a panel of their own. */
 
+/* Takes whatever height is left and scrolls inside it. Before this the roster
+   simply ran past the bottom of the drawer and rows were cut in half. */
 .subagent-card {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--panel);
+  display: flex;
+  min-height: 0;
+  flex: 1 1 130px;
+  flex-direction: column;
+}
+
+body[data-subagents="true"] .artifacts-card {
+  display: none;
 }
 
 .subagent-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  flex: none;
   gap: 10px;
 }
 
@@ -2152,9 +2161,13 @@ body[data-multi="true"] .brand {
 
 .subagent-list {
   display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 7px;
   margin-top: 9px;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .subagent-row {
@@ -2265,4 +2278,47 @@ body[data-multi="true"] .brand {
   .limit-ring[data-usage-band="critical"] .liquid-edge {
     animation: none;
   }
+}
+
+/* ── vendor switch ────────────────────────────────────────────────────────── */
+/* With both agents present the bar carries a small badge of the *other* one.
+   Clicking the brand goes back to the hub; clicking the badge jumps straight
+   across, which is the move the user actually makes most. */
+
+.brand {
+  position: relative;
+}
+
+.vendor-switch {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.vendor-switch .agent-mark {
+  --mark-size: 12px;
+}
+
+.vendor-switch:hover,
+.vendor-switch:focus-visible {
+  border-color: rgba(var(--status-rgb), 0.4);
+  color: var(--status-color);
+  opacity: 1;
+  outline: none;
+}
+
+body:not([data-multi="true"]) .vendor-switch {
+  display: none;
 }

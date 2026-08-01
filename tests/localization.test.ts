@@ -21,13 +21,16 @@ test("ships Korean labels for the detailed drawer and notifications", async () =
     "변경 내역",
     "간단 지시",
     "진행 중인 계획 없음",
-    "지시는 선택한 Codex 작업으로 전송",
+    "지시는 선택한 작업으로 전송",
     "종료",
   ]) {
     assert.match(html, new RegExp(label));
   }
   assert.doesNotMatch(html, /LIVE TASKS|Active sessions|CURRENT SIGNAL|No active plan|CHANGESET|Quit/);
   assert.match(renderer, /명령 실행/);
+  // The footer names the agent the drawer is actually driving.
+  assert.match(renderer, /지시는 선택한 Claude 작업의 다음 턴으로/);
+  assert.match(renderer, /지시는 선택한 Codex 작업으로 전송/);
   assert.match(renderer, /접기·펼치기 상태 로직을 다듬는 중/);
   assert.match(renderer, /상위 작업으로 이동/);
   assert.match(renderer, /주간 활동량/);
