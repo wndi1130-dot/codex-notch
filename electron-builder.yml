@@ -8,6 +8,7 @@ files:
 directories:
   output: release
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -15,6 +16,8 @@ win:
   executableName: CodexNotch
   requestedExecutionLevel: asInvoker
 nsis:
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
   oneClick: false
   perMachine: false
   allowElevation: false

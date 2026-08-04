@@ -36,6 +36,11 @@ import {
 } from "./claude/claude-instruction-queue";
 import { buildNotchState, notchStateSignature } from "./notch-state";
 import {
+  clearRuntimeMarker,
+  runtimeMarkerPath,
+  writeRuntimeMarker,
+} from "./runtime-marker";
+import {
   desktopShortcutPath,
   shortcutSpec,
   startMenuShortcutPath,
@@ -322,6 +327,10 @@ function companionRuntime(argv: readonly string[] = process.argv): CompanionRunt
   };
 }
 
+function localAppDataRoot(): string {
+  return process.env.LOCALAPPDATA ?? path.join(app.getPath("appData"), "..", "Local");
+}
+
 function shortcutTargets(autoStart: boolean): {
   spec: ReturnType<typeof shortcutSpec>;
   startMenu: string;
@@ -372,6 +381,10 @@ function removeShortcut(filePath: string): void {
  * and are rewritten on every start so a moved checkout cannot orphan them.
  */
 function ensureLauncherShortcuts(): void {
+  // Only the installed copy owns the launcher. Running from a checkout used to
+  // repoint the Start menu, desktop and Startup shortcuts at the working tree,
+  // which then broke as soon as that tree moved or the developer was offline.
+  if (!app.isPackaged) return;
   const targets = shortcutTargets(false);
   if (!targets) return;
   writeShortcut(targets.startMenu, false);
@@ -379,6 +392,7 @@ function ensureLauncherShortcuts(): void {
 }
 
 function configureLoginLaunch(): void {
+  if (!app.isPackaged) return;
   const targets = shortcutTargets(true);
   if (!targets) return;
   const written = writeShortcut(targets.startup, true);
@@ -386,6 +400,7 @@ function configureLoginLaunch(): void {
 }
 
 function clearLoginLaunch(): void {
+  if (!app.isPackaged) return;
   const targets = shortcutTargets(true);
   if (targets) removeShortcut(targets.startup);
   // Older builds registered a Run value instead; drop it so the two mechanisms
@@ -782,6 +797,11 @@ if (!singleInstance) {
     expanded = preferences.expanded;
     // Always present, so quitting is never a one-way door.
     ensureLauncherShortcuts();
+    // Lets a session hook decide in microseconds whether the notch is already up.
+    writeRuntimeMarker(runtimeMarkerPath(localAppDataRoot()), {
+      pid: process.pid,
+      startedAt: Date.now(),
+    });
     if (preferences.launchAtLogin) configureLoginLaunch();
     else clearLoginLaunch();
     mainWindow = createWindow();
@@ -882,6 +902,7 @@ if (!singleInstance) {
 
   app.on("before-quit", () => {
     quitting = true;
+    clearRuntimeMarker(runtimeMarkerPath(localAppDataRoot()));
     stopWindowGuard();
     stopClaudeQueueWatch();
     if (quietTimer) clearTimeout(quietTimer);

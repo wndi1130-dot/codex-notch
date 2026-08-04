@@ -72,3 +72,38 @@ node scripts/measure-idle.mjs 9223 120
 ## Development status
 
 The repository is in active MVP development. Release publication and X promotion are intentionally gated until the packaged app and rendered UI have passed local verification.
+
+## 설치와 실행
+
+설치본이 정본이다. 체크아웃에서 직접 띄우는 것은 개발용이고, 그때는 바로가기를
+건드리지 않는다 — 설치된 앱만 시작메뉴·바탕화면·시작프로그램 바로가기를 소유한다.
+
+```
+npm run dist:win
+```
+
+`release\Codex-Notch-<version>-x64.exe` 가 나온다. 실행하면 사용자 단위로
+`%LOCALAPPDATA%\Programs\CodexNotch` 에 설치된다(관리자 권한 불필요).
+무인 설치는 `/S`.
+
+설치본은 처음 뜰 때 세 곳에 바로가기를 만든다.
+
+| 위치 | 용도 |
+|---|---|
+| 시작메뉴 | 다시 켜기 |
+| 바탕화면 | 다시 켜기 |
+| 시작프로그램 | 로그인 시 자동 시작 (트레이에서 끌 수 있다) |
+
+제거는 설정 → 앱에서 `Codex Notch` 를 제거하거나
+`%LOCALAPPDATA%\Programs\CodexNotch\Uninstall CodexNotch.exe` 를 실행한다.
+
+### 에이전트를 켜면 노치가 살아난다
+
+`scripts/ensure-notch-running.mjs` 를 양쪽 에이전트의 `SessionStart` 훅에 걸어두면
+세션이 시작될 때 노치가 꺼져 있는 경우에만 다시 띄운다. 감시 프로세스는 없다.
+
+- 클로드: `~/.claude/settings.json` 의 `hooks.SessionStart`
+- 코덱스: `~/.codex/hooks.json` 의 `hooks.SessionStart`
+
+노치 생존 여부는 `%LOCALAPPDATA%\codex-notch\runtime.json` 의 pid 로 판정한다.
+프로세스를 열거하지 않으므로 훅 경로에서 수 밀리초면 끝난다.

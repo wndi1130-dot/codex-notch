@@ -157,6 +157,9 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   assert.doesNotMatch(main, /else if \(!hadPreferences\)[\s\S]{0,200}?clearLoginLaunch\(\)/);
   // Quitting must never be a one-way door: the launcher is rewritten every start.
   assert.match(main, /ensureLauncherShortcuts\(\);/);
+  // Only the installed copy owns the shortcuts; a checkout run must not
+  // repoint them at a working tree that can move or go offline.
+  assert.match(main, /function ensureLauncherShortcuts\(\)[\s\S]{0,400}?if \(!electron_1\.app\.isPackaged\)\s*return;/);
   // Folding is transient. Restoring it on launch brought the notch back as a
   // 14px sliver, which reads as "it did not start".
   assert.match(main, /folded: false,\s*expanded: false,\s*quietUntil:/);
