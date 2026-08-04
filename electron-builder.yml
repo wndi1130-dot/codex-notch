@@ -31,3 +31,6 @@ publish:
   provider: github
   owner: wndi1130-dot
   repo: codex-notch
+  # Publish straight to a real release. The default draft needed a manual step,
+  # and electron-updater only ever reads published ones.
+  releaseType: release
