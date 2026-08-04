@@ -35,6 +35,7 @@ import {
   type EnqueueRejection,
 } from "./claude/claude-instruction-queue";
 import { buildNotchState, notchStateSignature } from "./notch-state";
+import { startUpdater, type UpdaterHandle } from "./updater";
 import {
   clearRuntimeMarker,
   runtimeMarkerPath,
@@ -88,6 +89,7 @@ const CLAUDE_INSTRUCTION_REJECTIONS: Record<EnqueueRejection, string> = {
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let notifier: NotchNotifier | null = null;
+let updater: UpdaterHandle | null = null;
 let expanded = false;
 let folded = false;
 let quitting = false;
@@ -829,6 +831,8 @@ if (!singleInstance) {
     agentSnapshots.set("claude", claudeService.snapshot());
     codexService.start();
     claudeService.start();
+    // Quiet by design: it downloads in the background and installs on quit.
+    updater = startUpdater(app.isPackaged, (message) => console.info("Codex Notch update", message));
     startWindowGuard();
     launchCodexCompanion(process.argv);
 
@@ -902,6 +906,8 @@ if (!singleInstance) {
 
   app.on("before-quit", () => {
     quitting = true;
+    updater?.dispose();
+    updater = null;
     clearRuntimeMarker(runtimeMarkerPath(localAppDataRoot()));
     stopWindowGuard();
     stopClaudeQueueWatch();

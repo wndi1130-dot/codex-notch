@@ -5,6 +5,7 @@ asar: true
 files:
   - dist/src/**/*
   - package.json
+  - node_modules/**/*
 directories:
   output: release
 win:
@@ -26,4 +27,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: Codex Notch
   uninstallDisplayName: Codex Notch
-
+publish:
+  provider: github
+  owner: wndi1130-dot
+  repo: codex-notch

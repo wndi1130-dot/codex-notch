@@ -135,7 +135,7 @@ try {
 
     const artifacts = [
       {
-        path: "C:\\\\Users\\\\wndi1\\\\Documents\\\\Codex\\\\final-report.pdf",
+        path: "C:\\\\Users\\\\example\\\\Documents\\\\Codex\\\\final-report.pdf",
         name: "final-report.pdf",
         relativePath: "outputs\\\\final-report.pdf",
         source: "declared",
@@ -144,7 +144,7 @@ try {
         exists: true
       },
       {
-        path: "C:\\\\Users\\\\wndi1\\\\Documents\\\\Codex\\\\analysis-data.xlsx",
+        path: "C:\\\\Users\\\\example\\\\Documents\\\\Codex\\\\analysis-data.xlsx",
         name: "analysis-data.xlsx",
         relativePath: "outputs\\\\analysis-data.xlsx",
         source: "declared",

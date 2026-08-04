@@ -4,4 +4,8 @@ release/
 coverage/
 *.log
 .DS_Store
-
+# 개인 작업이 찍힌 캡처와 도구 작업 메타데이터는 배포본에 넣지 않는다
+.codex/
+codex-notch-*.png
+release/
+build/*.iconset/
