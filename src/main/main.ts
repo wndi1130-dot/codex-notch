@@ -1,5 +1,5 @@
 import path from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
   app,
@@ -35,6 +35,13 @@ import {
   type EnqueueRejection,
 } from "./claude/claude-instruction-queue";
 import { buildNotchState, notchStateSignature } from "./notch-state";
+import {
+  desktopShortcutPath,
+  shortcutSpec,
+  startMenuShortcutPath,
+  startupShortcutPath,
+  SHORTCUT_NAME,
+} from "./shortcuts";
 import {
   loginLaunchSpec,
   shouldLaunchCodex,
@@ -106,7 +113,11 @@ interface NotchPreferences {
 }
 
 const DEFAULT_PREFERENCES: NotchPreferences = {
-  launchAtLogin: false,
+  // An always-on notch that does not come back after a reboot is not a notch.
+  // What made the old behaviour wrong was that it was silent and could not be
+  // switched off, not that it was on: the tray toggle and a visible Startup
+  // shortcut answer that, so the default returns to on.
+  launchAtLogin: true,
   folded: false,
   expanded: false,
   quietUntil: null,
@@ -122,13 +133,19 @@ function storedQuietUntil(value: unknown, now: number): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > now ? value : null;
 }
 
+/**
+ * Folding is a "get out of my way for a minute" gesture, not a setting. Carrying
+ * it across a restart meant a relaunched notch came back as a 14px sliver, which
+ * is indistinguishable from not having started at all — the whole reason the user
+ * clicked the launcher. The drawer is transient for the same reason.
+ */
 function loadPreferences(): NotchPreferences {
   try {
     const stored = JSON.parse(readFileSync(preferencesPath(), "utf8")) as Record<string, unknown>;
     return {
       launchAtLogin: stored.launchAtLogin === true,
-      folded: stored.folded === true,
-      expanded: stored.expanded === true,
+      folded: false,
+      expanded: false,
       quietUntil: storedQuietUntil(stored.quietUntil, Date.now()),
     };
   } catch {
@@ -305,80 +322,95 @@ function companionRuntime(argv: readonly string[] = process.argv): CompanionRunt
   };
 }
 
-function configureLoginLaunch(): void {
-  const spec = loginLaunchSpec(companionRuntime());
-  if (!spec) return;
+function shortcutTargets(autoStart: boolean): {
+  spec: ReturnType<typeof shortcutSpec>;
+  startMenu: string;
+  startup: string;
+  desktop: string;
+} | null {
+  const spec = shortcutSpec(companionRuntime(), autoStart);
+  if (!spec) return null;
+  const appData = app.getPath("appData");
+  return {
+    spec,
+    startMenu: startMenuShortcutPath(appData),
+    startup: startupShortcutPath(appData),
+    desktop: desktopShortcutPath(app.getPath("desktop")),
+  };
+}
 
+function writeShortcut(filePath: string, autoStart: boolean): boolean {
+  const targets = shortcutTargets(autoStart);
+  if (!targets?.spec) return false;
   try {
-    app.setLoginItemSettings({
-      openAtLogin: true,
-      enabled: true,
-      name: spec.name,
-      path: spec.path,
-      args: spec.args,
-    });
-    let observed = app.getLoginItemSettings({ path: spec.path, args: spec.args });
-    let registryFallback = false;
-    if (!observed.openAtLogin || !observed.executableWillLaunchAtLogin) {
-      registryFallback = installWindowsLoginFallback(spec);
-      observed = app.getLoginItemSettings({ path: spec.path, args: spec.args });
-    }
-    console.info("Codex Notch login launch", {
-      active:
-        (observed.openAtLogin && observed.executableWillLaunchAtLogin) || registryFallback,
-      method: registryFallback ? "registry-fallback" : "electron",
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    return shell.writeShortcutLink(filePath, "create", {
+      target: targets.spec.target,
+      args: targets.spec.args,
+      cwd: targets.spec.workingDirectory,
+      description: targets.spec.description,
+      icon: app.isPackaged ? targets.spec.target : path.join(__dirname, "../renderer/codex-logo.png"),
+      iconIndex: 0,
     });
   } catch (error: unknown) {
-    console.error("Unable to configure Codex Notch login launch", error);
+    console.error("Unable to write the Codex Notch shortcut", filePath, error);
+    return false;
   }
+}
+
+function removeShortcut(filePath: string): void {
+  try {
+    rmSync(filePath, { force: true });
+  } catch (error: unknown) {
+    console.error("Unable to remove the Codex Notch shortcut", filePath, error);
+  }
+}
+
+/**
+ * Quitting the notch used to leave no way back: it runs unpackaged, so there was
+ * no Start menu entry and no icon anywhere. These two shortcuts are that way back
+ * and are rewritten on every start so a moved checkout cannot orphan them.
+ */
+function ensureLauncherShortcuts(): void {
+  const targets = shortcutTargets(false);
+  if (!targets) return;
+  writeShortcut(targets.startMenu, false);
+  writeShortcut(targets.desktop, false);
+}
+
+function configureLoginLaunch(): void {
+  const targets = shortcutTargets(true);
+  if (!targets) return;
+  const written = writeShortcut(targets.startup, true);
+  console.info("Codex Notch login launch", { active: written, method: "startup-shortcut" });
 }
 
 function clearLoginLaunch(): void {
-  const spec = loginLaunchSpec(companionRuntime());
-  if (!spec) return;
-
-  try {
-    app.setLoginItemSettings({
-      openAtLogin: false,
-      enabled: false,
-      name: spec.name,
-      path: spec.path,
-      args: spec.args,
-    });
-  } catch (error: unknown) {
-    console.error("Unable to clear the Codex Notch login launch", error);
-  }
-  removeWindowsLoginFallback(spec);
+  const targets = shortcutTargets(true);
+  if (targets) removeShortcut(targets.startup);
+  // Older builds registered a Run value instead; drop it so the two mechanisms
+  // cannot disagree about whether autostart is on.
+  removeWindowsLoginFallback();
 }
 
-function installWindowsLoginFallback(spec: LoginLaunchSpec): boolean {
-  const result = spawnSync(
-    "reg.exe",
-    [
-      "ADD",
-      WINDOWS_RUN_KEY,
-      "/v",
-      spec.name,
-      "/t",
-      "REG_SZ",
-      "/d",
-      windowsLoginCommand(spec),
-      "/f",
-    ],
-    { windowsHide: true, encoding: "utf8" },
-  );
-  if (result.status === 0) return true;
-  console.error("Unable to install the Codex Notch registry fallback", result.stderr.trim());
-  return false;
-}
-
-function removeWindowsLoginFallback(spec: LoginLaunchSpec): boolean {
+/** True when either mechanism — current or legacy — would start the notch. */
+function loginLaunchInstalled(): boolean {
+  const targets = shortcutTargets(true);
+  if (targets && existsSync(targets.startup)) return true;
   if (process.platform !== "win32") return false;
-  const result = spawnSync(
-    "reg.exe",
-    ["DELETE", WINDOWS_RUN_KEY, "/v", spec.name, "/f"],
-    { windowsHide: true, encoding: "utf8" },
-  );
+  const result = spawnSync("reg.exe", ["QUERY", WINDOWS_RUN_KEY, "/v", SHORTCUT_NAME], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
+  return result.status === 0;
+}
+
+function removeWindowsLoginFallback(): boolean {
+  if (process.platform !== "win32") return false;
+  const result = spawnSync("reg.exe", ["DELETE", WINDOWS_RUN_KEY, "/v", SHORTCUT_NAME, "/f"], {
+    windowsHide: true,
+    encoding: "utf8",
+  });
   // reg.exe also fails when the value is simply absent, which is the wanted state.
   return result.status === 0;
 }
@@ -739,17 +771,19 @@ if (!singleInstance) {
   app.whenReady().then(() => {
     const hadPreferences = existsSync(preferencesPath());
     preferences = loadPreferences();
-    folded = preferences.folded;
-    expanded = preferences.expanded;
-    if (preferences.launchAtLogin) {
-      configureLoginLaunch();
-    } else if (!hadPreferences) {
-      // Earlier builds registered autostart without asking. On the first run that
-      // knows about the preference, undo that once so the tray checkbox and the
-      // registry agree.
-      clearLoginLaunch();
+    if (!hadPreferences) {
+      // Adopt whatever is already installed rather than overruling it. A previous
+      // build's registration is the user's answer to this question, and clearing
+      // it here is exactly what left the notch dead after a reboot.
+      preferences.launchAtLogin = loginLaunchInstalled() || DEFAULT_PREFERENCES.launchAtLogin;
       savePreferences();
     }
+    folded = preferences.folded;
+    expanded = preferences.expanded;
+    // Always present, so quitting is never a one-way door.
+    ensureLauncherShortcuts();
+    if (preferences.launchAtLogin) configureLoginLaunch();
+    else clearLoginLaunch();
     mainWindow = createWindow();
     createTray();
     notifier = new NotchNotifier((threadId) => void openThread(threadId));

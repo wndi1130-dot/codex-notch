@@ -1787,6 +1787,9 @@ function scheduleRender(): void {
 }
 
 async function setExpanded(next: boolean): Promise<void> {
+  // Main refuses to expand a folded window, so applying the class here first
+  // would leave the renderer drawing a drawer the window has no room for.
+  if (folded && next) return;
   expanded = next;
   if (!next) modelPopoverOpen = false;
   document.body.classList.toggle("expanded", expanded);

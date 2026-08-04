@@ -146,13 +146,27 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   assert.match(main, /event\.preventDefault\(\);\s*setNotchHidden\(true\)/);
   assert.match(main, /window\.on\("hide",[\s\S]{0,80}userHidden/);
   assert.match(main, /PREFERENCES_FILE = "notch-preferences\.json"/);
-  assert.match(main, /launchAtLogin: false/);
-  assert.match(main, /if \(preferences\.launchAtLogin\)\s*\{\s*configureLoginLaunch\(\)/);
-  // A build that predates the preference registered autostart silently, so the
-  // first run that knows about it has to undo that once.
-  assert.match(main, /else if \(!hadPreferences\)\s*\{\s*[\s\S]{0,400}?clearLoginLaunch\(\)/);
-  assert.match(main, /openAtLogin: false/);
-  assert.match(main, /"DELETE",[\s\S]{0,40}WINDOWS_RUN_KEY/);
+  // An always-on notch that does not survive a reboot is not doing its job, so
+  // autostart ships on — what has to be true is that it stays visible and
+  // removable, which the tray toggle and a Startup shortcut both are.
+  assert.match(main, /launchAtLogin: true/);
+  assert.match(main, /if \(preferences\.launchAtLogin\)\s+configureLoginLaunch\(\);\s+else\s+clearLoginLaunch\(\);/);
+  // Never overrule an existing registration on first run: doing that is what
+  // left the notch dead after a reboot.
+  assert.match(main, /preferences\.launchAtLogin = loginLaunchInstalled\(\) \|\| DEFAULT_PREFERENCES\.launchAtLogin/);
+  assert.doesNotMatch(main, /else if \(!hadPreferences\)[\s\S]{0,200}?clearLoginLaunch\(\)/);
+  // Quitting must never be a one-way door: the launcher is rewritten every start.
+  assert.match(main, /ensureLauncherShortcuts\(\);/);
+  // Folding is transient. Restoring it on launch brought the notch back as a
+  // 14px sliver, which reads as "it did not start".
+  assert.match(main, /folded: false,\s*expanded: false,\s*quietUntil:/);
+  assert.match(main, /writeShortcut\(targets\.startMenu, false\)/);
+  assert.match(main, /writeShortcut\(targets\.desktop, false\)/);
+  assert.match(main, /writeShortcutLink\(/);
+  // Autostart is a Startup-folder shortcut now; the legacy Run value is dropped
+  // so the two mechanisms cannot disagree.
+  assert.match(main, /writeShortcut\(targets\.startup, true\)/);
+  assert.match(main, /"DELETE",[\s\S]{0,60}WINDOWS_RUN_KEY/);
   // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown;
   // the periodic guard never does.
   assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window, true\)/);
