@@ -55,7 +55,8 @@ test("derives thinking state, model metadata, and remaining rate limit", () => {
   assert.equal(parsed.session.threadId, threadId);
   assert.equal(parsed.session.title, "codex-notch");
   assert.equal(parsed.session.mode, "thinking");
-  assert.equal(parsed.session.detail, "Inspecting the local event stream");
+  // Reasoning is judgement, so it never reaches the detail line.
+  assert.notEqual(parsed.session.detail, "Inspecting the local event stream");
   assert.equal(parsed.session.model, "gpt-5.6-sol");
   assert.equal(parsed.session.effort, "high");
   assert.deepEqual(
@@ -537,7 +538,10 @@ test("keeps the concise reasoning summary over a longer commentary message", () 
 
   assert.equal(parsed.session.mode, "working");
   assert.equal(parsed.session.phase, "Working");
-  assert.equal(parsed.session.detail, "**Planning smoke test execution**");
+  // Neither the reasoning summary nor the commentary message is relayed now;
+  // what survives from this record is the plan and the mode, not the prose.
+  assert.notEqual(parsed.session.detail, "**Planning smoke test execution**");
+  assert.doesNotMatch(parsed.session.detail, /Planning smoke test execution|commentary/);
 });
 
 test("classifies desktop, external exec, and subagent session provenance", () => {

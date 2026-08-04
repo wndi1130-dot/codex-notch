@@ -45,9 +45,13 @@ test("wires the gauge so the liquid is the limit and the ring is the plan", asyn
   assert.match(app, /limitGauge\.setLevel\(hasGauge \? remaining \/ 100 : 0\)/);
   // Codex has a real quota; Claude has none locally, so its gauge carries the
   // context headroom instead. Both must still read as "how much is left".
-  assert.match(app, /const claudeGauge = snapshot\.vendor === "claude"/);
-  assert.match(app, /1 - displaySession\.contextUsed/);
-  assert.match(app, /useGaugeVessel\(claudeGauge \? "well" : "circle"\)/);
+  // The gauge counts one thing only: the weekly quota. It used to fall back to
+  // context headroom while the quota loaded, which meant the same dial silently
+  // changed units.
+  assert.match(app, /const rate = primaryRate\(\);\s*const remaining = rate\?\.remainingPercent \?\? 0;/);
+  assert.match(app, /gaugeKind", "weekly"/);
+  assert.doesNotMatch(app, /usingContext/);
+  assert.match(app, /useGaugeVessel\(isClaude \? "well" : "circle"\)/);
   assert.match(app, /limitGauge\.setArc\(/);
   assert.match(app, /step\.status === "completed"/);
   assert.match(app, /limitGauge\.setActive\(liquidActiveSessions > 0\)/);

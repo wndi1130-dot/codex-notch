@@ -70,7 +70,7 @@ export interface ClaudeParseState {
   lastInputTokens: number | null;
   contextTokens: number | null;
   sawAssistant: boolean;
-  latestText: string | null;
+  latestToolTarget: string | null;
   latestToolLabel: string | null;
   artifactCandidates: Map<string, ArtifactView>;
   subagents: Map<string, SubagentUse>;
@@ -111,6 +111,17 @@ function recordTime(record: Record<string, unknown>, fallback: number): number {
  * Keeps the author's own wording. Assembling a sentence from English fragments
  * produced information-free text in the Codex store, so this only trims.
  */
+/** Pulls the concrete object of a tool call — a path, a command, a pattern. */
+function toolTargetFrom(input: Record<string, unknown> | null): string | null {
+  if (!input) return null;
+  for (const key of ["file_path", "path", "command", "pattern", "query", "url", "notebook_path"]) {
+    const value = input[key];
+    const text = Array.isArray(value) ? asString(value[0]) : asString(value);
+    if (text) return firstSentence(text, 72);
+  }
+  return null;
+}
+
 export function firstSentence(value: unknown, limit = DETAIL_LIMIT): string {
   const raw = asString(value)?.trim();
   if (!raw) return "";
@@ -204,7 +215,7 @@ export function createClaudeParseState(
     lastInputTokens: null,
     contextTokens: null,
     sawAssistant: false,
-    latestText: null,
+    latestToolTarget: null,
     latestToolLabel: null,
     artifactCandidates: new Map<string, ArtifactView>(),
     subagents: new Map<string, SubagentUse>(),
@@ -367,8 +378,8 @@ function applyAssistant(
     const blockType = block ? asString(block.type) : null;
     if (!block || !blockType) continue;
     if (blockType === "text") {
-      const text = firstSentence(block.text);
-      if (text) state.latestText = text;
+      // The assistant's prose is its judgement, not its activity. The notch shows
+      // what is being done, so the sentence is read for nothing but discarded.
       continue;
     }
     if (blockType !== "tool_use") continue;
@@ -377,6 +388,9 @@ function applyAssistant(
     state.latestToolLabel = toolLabel(name);
 
     const input = asObject(block.input);
+    // A path or a command is an observation; it says what is being touched
+    // without repeating what the model thinks about it.
+    state.latestToolTarget = toolTargetFrom(input) ?? state.latestToolLabel;
     const callId = asString(block.id);
     if ((name === "Agent" || name === "Task") && callId) {
       rememberDispatch(state, callId, {
@@ -406,7 +420,7 @@ function applyAssistant(
     session.phase = session.mode === "working" ? state.latestToolLabel ?? "작업 중" : "생각 중";
     session.completedAt = null;
   }
-  session.detail = state.latestText ?? session.phase;
+  session.detail = state.latestToolTarget ?? session.phase;
 }
 
 function applyUser(
@@ -447,7 +461,7 @@ function applyUser(
   session.mode = "thinking";
   session.phase = "생각 중";
   session.detail = toolResult
-    ? state.latestText ?? "도구 결과 확인 중"
+    ? state.latestToolTarget ?? "도구 결과 확인 중"
     : "새 요청 확인 중";
 }
 

@@ -114,7 +114,8 @@ const PHASE_LABELS: Record<string, string> = {
 };
 
 const SYSTEM_TEXT_LABELS: Record<string, string> = {
-  "Waiting for Codex activity": "Codex 작업을 기다리는 중",
+  "Waiting for Codex activity": "작업을 기다리는 중",
+  "Waiting for agent activity": "작업을 기다리는 중",
   "Codex is reading the task": "Codex가 작업을 읽는 중",
   "Task finished": "작업 완료",
   "Task complete": "작업 완료",
@@ -1250,8 +1251,10 @@ function refreshMinuteTexts(): void {
 }
 
 function renderRates(): void {
-  const visibleRates = [...snapshot.rateLimits]
-    .sort((left, right) => Number(isWeeklyRate(right)) - Number(isWeeklyRate(left)))
+  // Weekly only: the five-hour window resets too often to plan around, and two
+  // rows of near-identical bars made neither of them read.
+  const visibleRates = snapshot.rateLimits
+    .filter(isWeeklyRate)
     .slice(0, 2);
   const nextKey = JSON.stringify(
     visibleRates.map((rate) => [
@@ -1407,26 +1410,19 @@ function render(): void {
   // Codex publishes a real quota, Claude does not — no local file carries the
   // weekly or five-hour balance. What Claude does expose is how much of the
   // context window is already spent, which is the figure that actually changes
-  // what the user does next. Both read as "headroom left", so the gauge keeps
-  // one meaning across the two skins.
-  const claudeGauge = snapshot.vendor === "claude";
-  const contextLeft = displaySession && displaySession.contextUsed !== null
-    ? Math.max(0, Math.min(1, 1 - displaySession.contextUsed)) * 100
-    : null;
-  // The quota comes from the vendor CLI and can be a moment late on start-up.
-  // Until it lands, Claude falls back to context headroom rather than an empty
-  // vessel — both read as "how much room is left".
+  // Weekly quota only. Context headroom used to fill in while the quota loaded,
+  // but a gauge that silently changes what it measures is worse than one that is
+  // briefly empty — the number is only useful if you always know what it counts.
   const rate = primaryRate();
-  const usingContext = claudeGauge && !rate && contextLeft !== null;
-  const remaining = usingContext ? contextLeft : rate?.remainingPercent ?? 0;
-  const hasGauge = usingContext || Boolean(rate);
+  const remaining = rate?.remainingPercent ?? 0;
+  const hasGauge = Boolean(rate);
   setHidden(elements.limitValue, !hasGauge);
   setText(elements.limitValue, hasGauge ? `${Math.round(remaining)}%` : "");
   const usage = hasGauge
     ? usagePalette(remaining, snapshot.vendor)
     : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
   setData(elements.limitRing, "hasRate", String(hasGauge));
-  setData(elements.limitRing, "gaugeKind", claudeGauge ? "context" : "limit");
+  setData(elements.limitRing, "gaugeKind", "weekly");
   setData(elements.limitRing, "usageBand", usage.band);
   setCssVar(elements.limitRing, "--liquid-color", usage.color);
   setCssVar(elements.limitRing, "--usage-rgb", usage.rgb);
@@ -1440,7 +1436,8 @@ function render(): void {
   setText(elements.footerNote, snapshot.vendor === "claude"
     ? "로컬 세션 감지 · 지시는 선택한 Claude 작업의 다음 턴으로"
     : "로컬 세션 감지 · 지시는 선택한 Codex 작업으로 전송");
-  useGaugeVessel(claudeGauge ? "well" : "circle");
+  const isClaude = snapshot.vendor === "claude";
+  useGaugeVessel(isClaude ? "well" : "circle");
   // Claude carries session progress on the bar's underline instead of the ring.
   const barDone = gaugePlanProgress(displaySession?.timeline ?? [], gaugePlan);
   setCssVar(elements.barProgress, "width", `${Math.round(barDone * 100)}%`);
@@ -1452,11 +1449,11 @@ function render(): void {
       : null,
   );
   limitGauge.setActive(liquidActiveSessions > 0);
-  const rateLabel = usingContext ? "컨텍스트" : rate ? ratePeriodLabel(rate) : "사용량";
+  const rateLabel = "주간 활동량";
   const activeSessionLabel = liquidActiveSessions > 0 ? ` · 활성 세션 ${liquidActiveSessions}개` : "";
   setTitle(elements.limitRing, hasGauge
     ? `${rateLabel} ${Math.round(remaining)}% 남음${activeSessionLabel}`
-    : claudeGauge ? "컨텍스트 사용량 확인 중" : "사용량 정보 대기 중");
+    : "주간 사용량 확인 중");
   const ringState = attention
     ? "응답 필요"
     : displayMode === "complete"
@@ -1466,10 +1463,10 @@ function render(): void {
         : displayMode === "thinking" || displayMode === "working"
           ? "세션 진행 중"
           : "세션 대기 중";
-  const agentLabel = claudeGauge ? "Claude" : "Codex";
+  const agentLabel = isClaude ? "Claude" : "Codex";
   setAriaLabel(elements.limitRing, hasGauge
     ? `${agentLabel} ${rateLabel} ${Math.round(remaining)}% 남음. ${ringState}.`
-    : `${agentLabel} 사용량 정보 대기 중. ${ringState}.`);
+    : `${agentLabel} 주간 사용량 확인 중. ${ringState}.`);
 
   const plan = displaySession?.plan ?? [];
   const completedSteps = plan.filter((step) => step.status === "completed").length;

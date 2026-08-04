@@ -122,6 +122,29 @@ function threadIdFromPath(filePath: string): string {
   return match?.[1] ?? path.basename(filePath, ".jsonl");
 }
 
+/**
+ * The notch reports what the agent is doing, not what it is saying. Relaying the
+ * assistant's prose turned the headline into a running commentary of the model's
+ * reasoning, which is the one thing the user asked not to see. A tool's target is
+ * an observation, so that is what the detail line carries.
+ */
+function toolTarget(payload: Record<string, unknown>): string | null {
+  const raw = asString(payload.arguments);
+  if (!raw) return null;
+  try {
+    const parsed = asObject(JSON.parse(raw));
+    if (!parsed) return null;
+    for (const key of ["path", "file_path", "command", "pattern", "query", "cmd"]) {
+      const value = parsed[key];
+      const text = Array.isArray(value) ? asString(value[0]) : asString(value);
+      if (text) return compactText(text, 72);
+    }
+  } catch {
+    // Not every tool serialises its arguments as JSON.
+  }
+  return null;
+}
+
 function humanizeTool(name: string): string {
   const normalized = name.replace(/^mcp__/, "").replaceAll("_", " ").trim();
   if (!normalized) return "Working";
@@ -494,11 +517,9 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
         state.changedFiles.clear();
         state.latestReasoningDetail = null;
       } else if (type === "agent_reasoning") {
+        // Reasoning is the model's judgement; it is deliberately not surfaced.
         const detail = compactText(payload.text);
-        if (detail) {
-          session.detail = detail;
-          state.latestReasoningDetail = detail;
-        }
+        if (detail) state.latestReasoningDetail = detail;
         if (!session.attention) {
           session.mode = "thinking";
           session.phase = "Thinking";
@@ -510,7 +531,7 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
           rememberArtifact(filePath, timestamp, "declared");
         }
         const isCommentary = asString(payload.phase) === "commentary";
-        if (detail && (!isCommentary || !state.latestReasoningDetail)) session.detail = detail;
+        void detail;
         if (!session.attention && isCommentary) {
           session.mode = "working";
           session.phase = "Working";
@@ -603,6 +624,7 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
       } else {
         session.mode = "working";
         session.phase = humanizeTool(name);
+        session.detail = toolTarget(payload) ?? humanizeTool(name);
       }
     } else if (type === "custom_tool_call_output" || type === "function_call_output") {
       const callId = asString(payload.call_id) ?? asString(payload.id);
@@ -613,7 +635,7 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
         session.attention = null;
         session.mode = "working";
         session.phase = "Working";
-        session.detail = state.latestReasoningDetail ?? "Codex resumed the task";
+        session.detail = "Codex resumed the task";
       }
     }
   }

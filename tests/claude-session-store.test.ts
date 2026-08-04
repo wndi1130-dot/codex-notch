@@ -251,7 +251,10 @@ test("derives working, complete, idle, and error modes", () => {
   ]);
   assert.equal(working.mode, "working");
   assert.equal(working.phase, "파일 읽는 중");
-  assert.equal(working.detail, "설정 파일부터 확인한다.");
+  // The detail line reports the tool's target, never the assistant's sentence:
+  // relaying prose turned the notch into a commentary on the model's thinking.
+  assert.equal(working.detail, "C:/work/a.ts");
+  assert.doesNotMatch(working.detail, /확인한다|돌린다/);
 
   const complete = parse([
     assistant({ offsetMs: 0, stopReason: "end_turn", content: [{ type: "text", text: "완료" }] }),
@@ -570,7 +573,8 @@ test("parses only appended bytes on the next poll", async () => {
     // The rewritten prefix was never re-read, and the appended turn was folded in once.
     assert.equal(session?.title, "제목일");
     assert.equal(session?.tokensUsed, 56);
-    assert.equal(session?.detail, "정리했다.");
+    assert.equal(session?.detail, "코드 검색 중");
+    assert.doesNotMatch(session?.detail ?? "", /정리했다/);
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
   }
