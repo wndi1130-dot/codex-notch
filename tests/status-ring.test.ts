@@ -61,6 +61,18 @@ test("wires the gauge so the liquid is the limit and the ring is the plan", asyn
   assert.match(app, /if \(folded && !foldTransition\) \{\s*limitGauge\.setActive\(false\);/);
 });
 
+test("keeps a folded notch legible as running", async () => {
+  const styles = await renderer("styles.css");
+
+  // Folded, the notch is a 14px sliver. With no signal it reads as "not
+  // running" — which is how the user reported it.
+  assert.match(styles, /body\.folded \.notch::after[\s\S]{0,200}?background: var\(--status-color\)/);
+  assert.match(styles, /body\.folded\[data-mode="working"\] \.notch::after[\s\S]{0,120}?folded-pulse/);
+  // Attention must not stay quiet behind a fold.
+  assert.match(styles, /body\.folded:not\(\[data-attention="none"\]\) \.notch::after/);
+  assert.match(styles, /@keyframes folded-pulse/);
+});
+
 test("keeps the gauge out of the renderer's module system", async () => {
   const [gauge, html] = await Promise.all([renderer("liquid-gauge.js"), renderer("index.html")]);
 
