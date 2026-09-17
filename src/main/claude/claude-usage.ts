@@ -182,6 +182,7 @@ export class ClaudeUsageReader {
         "-p",
         "/usage",
         "--no-session-persistence",
+        "--strict-mcp-config",
         "--output-format",
         "text",
       ]);

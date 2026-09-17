@@ -40,6 +40,7 @@ import {
   clearRuntimeMarker,
   runtimeMarkerPath,
   writeRuntimeMarker,
+  RUNTIME_MARKER_HEARTBEAT_MS,
 } from "./runtime-marker";
 import {
   desktopShortcutPath,
@@ -99,6 +100,7 @@ let lastMoveTopAt = 0;
 let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
+let markerHeartbeat: NodeJS.Timeout | null = null;
 let claudeQueueWatch: NodeJS.Timeout | null = null;
 let quietTimer: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
@@ -579,10 +581,22 @@ function enforceWindowPresence(forceRaise = false): void {
 
   const window = mainWindow;
   if (window.isMinimized()) window.restore();
-  if (!window.isAlwaysOnTop()) window.setAlwaysOnTop(true, TOPMOST_LEVEL);
+  // `isAlwaysOnTop()` reports the flag Electron stored, not where Windows put
+  // the window. A full-screen app, a shell restart or an elevated prompt can
+  // drop a topmost window below ordinary windows while leaving the flag — and
+  // the WS_EX_TOPMOST bit — untouched, which is exactly the state the notch got
+  // stuck in: running, painting, and buried under a maximised window with no
+  // way to notice. Re-assert the level on every pass instead of asking. It is
+  // one SetWindowPos with SWP_NOACTIVATE, so it costs nothing and never takes
+  // focus.
+  window.setAlwaysOnTop(true, TOPMOST_LEVEL);
   reposition();
   if (!window.isVisible() && !window.webContents.isLoading()) window.showInactive();
-  if (forceRaise) raiseWindow(window, true);
+  // Re-asserting the level restores the topmost invariant, but nothing inside
+  // it climbs back over a window that took the top of the band. The cooldown
+  // was written for exactly this pass — a bounded raise the guard owns — and
+  // was never wired to it, which left the guard with no way to recover at all.
+  raiseWindow(window, forceRaise);
 }
 
 function startWindowGuard(): void {
@@ -595,6 +609,34 @@ function stopWindowGuard(): void {
   if (windowRecovery) clearTimeout(windowRecovery);
   windowGuard = null;
   windowRecovery = null;
+}
+
+/**
+ * The launcher hook reads this file to decide whether to start the notch, and a
+ * single write at start-up is not enough to keep it honest: one failed write
+ * leaves the marker naming a run that ended days ago, and a crash leaves a pid
+ * Windows is free to hand to something else. Beating it keeps the file's age,
+ * not its pid, the thing the reader trusts.
+ */
+function writeMarkerBeat(startedAt: number): void {
+  writeRuntimeMarker(runtimeMarkerPath(localAppDataRoot()), {
+    pid: process.pid,
+    startedAt,
+    heartbeatAt: Date.now(),
+  });
+}
+
+function startMarkerHeartbeat(startedAt: number): void {
+  if (markerHeartbeat) return;
+  writeMarkerBeat(startedAt);
+  markerHeartbeat = setInterval(() => writeMarkerBeat(startedAt), RUNTIME_MARKER_HEARTBEAT_MS);
+  // A beat is bookkeeping, not work: it must never hold an idle machine awake.
+  markerHeartbeat.unref();
+}
+
+function stopMarkerHeartbeat(): void {
+  if (markerHeartbeat) clearInterval(markerHeartbeat);
+  markerHeartbeat = null;
 }
 
 function setNotchHidden(hidden: boolean): void {
@@ -800,10 +842,7 @@ if (!singleInstance) {
     // Always present, so quitting is never a one-way door.
     ensureLauncherShortcuts();
     // Lets a session hook decide in microseconds whether the notch is already up.
-    writeRuntimeMarker(runtimeMarkerPath(localAppDataRoot()), {
-      pid: process.pid,
-      startedAt: Date.now(),
-    });
+    startMarkerHeartbeat(Date.now());
     if (preferences.launchAtLogin) configureLoginLaunch();
     else clearLoginLaunch();
     mainWindow = createWindow();
@@ -908,6 +947,7 @@ if (!singleInstance) {
     quitting = true;
     updater?.dispose();
     updater = null;
+    stopMarkerHeartbeat();
     clearRuntimeMarker(runtimeMarkerPath(localAppDataRoot()));
     stopWindowGuard();
     stopClaudeQueueWatch();

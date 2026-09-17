@@ -170,9 +170,15 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   // so the two mechanisms cannot disagree.
   assert.match(main, /writeShortcut\(targets\.startup, true\)/);
   assert.match(main, /"DELETE",[\s\S]{0,60}WINDOWS_RUN_KEY/);
-  // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown;
-  // the periodic guard never does.
-  assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window, true\)/);
+  // Windows can push a topmost window under an ordinary one and leave both the
+  // WS_EX_TOPMOST bit and Electron's flag reading true, so asking
+  // `isAlwaysOnTop()` first is what let the notch sit buried for two days.
+  assert.match(main, /window\.setAlwaysOnTop\(true, TOPMOST_LEVEL\);\s*reposition\(\)/);
+  assert.doesNotMatch(main, /if \(!window\.isAlwaysOnTop\(\)\)/);
+  // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown.
+  // The periodic guard raises as well, through the cooldown — re-asserting the
+  // level alone never climbs back over whatever took the top of the band.
+  assert.match(main, /raiseWindow\(window, forceRaise\)/);
   assert.match(main, /function raiseWindow\(window, deliberate = false\)/);
   assert.match(main, /if \(!deliberate && now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS\)/);
   assert.match(main, /MOVE_TOP_COOLDOWN_MS = 60_000/);
