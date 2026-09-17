@@ -81,7 +81,7 @@ test("ships live model, EFFORT, and simple-instruction controls", async () => {
   assert.match(renderer, /MODEL_REFRESH_MS = 60_000/);
   assert.match(renderer, /setInterval\(\(\) => void refreshModels\(false\), MODEL_REFRESH_MS\)/);
   assert.match(renderer, /currentModelLabel\(displaySession\)/);
-  assert.match(renderer, /return snapshot\.rateLimits\.find\(isWeeklyRate\) \?\? null/);
+  assert.match(renderer, /return weeklyRatesForDisplay\(\)\[0\] \?\? null/);
   assert.match(renderer, /"주간 활동량"/);
   assert.match(renderer, /codexNotch\.sendInstruction\(/);
   assert.match(renderer, /instructionInput\.disabled = false/);

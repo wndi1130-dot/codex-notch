@@ -5,9 +5,8 @@ import type {
   InstructionStatus,
   ModelOption,
   NotchMode,
-  RateLimitView,
 } from "../../shared/contracts";
-import { AppServerClient, type AppServerTurnStatus } from "./app-server-client";
+import { AppServerClient, type AppServerTurnStatus, type UsageRead } from "./app-server-client";
 import { CodexService, type CodexControlTarget } from "./codex-service";
 import { RateLimitCache, type RateLimitCacheStore } from "./rate-limit-cache";
 
@@ -61,21 +60,29 @@ export class InstructionController extends EventEmitter {
     this.#client = client;
     this.#rateCache = rateCache;
     this.#service.on("snapshot", () => void this.#flush());
+    this.#service.on("auth-changed", () => this.#client.recycle());
+    this.#service.on("usage-hint", () => this.#client.requestUsageRefresh("rollout"));
     this.#client.on("turn-status", (status: AppServerTurnStatus) => {
       if (status.state === "running") this.#runningThreads.add(status.threadId);
       else this.#runningThreads.delete(status.threadId);
       this.#lastError = null;
       this.emit("status", statusFromTurn(status));
     });
-    this.#client.on("rate-limits", (rateLimits: RateLimitView[]) => {
+    this.#client.on("rate-limits", (read: UsageRead) => {
       this.#lastError = null;
-      this.#service.setLiveRateLimits(rateLimits);
+      this.#service.setUsageRead(read);
     });
+    // A failed usage read belongs on the gauge, not on whichever thread happened
+    // to receive the last instruction.
     this.#client.on("rate-limit-error", (error: unknown) => {
-      this.#reportClientError("Codex 사용량을 확인하지 못했습니다", error, false);
+      const detail = error instanceof Error ? error.message : String(error);
+      this.#service.setUsageError(`Codex 사용량을 확인하지 못했습니다: ${detail}`);
     });
     this.#client.on("transport-error", (error: unknown) => {
       this.#reportClientError("Codex App Server 연결이 끊겼습니다", error, true);
+      // The last read is no longer live; it stays visible, dimmed, until a new read.
+      const detail = error instanceof Error ? error.message : String(error);
+      this.#service.setUsageError?.(`Codex App Server 연결이 끊겼습니다: ${detail}`);
     });
   }
 

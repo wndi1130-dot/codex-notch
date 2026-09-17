@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { access, readdir, stat } from "node:fs/promises";
 import os from "node:os";
@@ -169,9 +170,12 @@ function parseRateBucket(value: unknown, fallbackId = "codex"): RateLimitView[] 
   if (!bucket) return [];
   const limitId = asString(bucket.limitId) ?? asString(bucket.limit_id) ?? fallbackId;
   const limitName = asString(bucket.limitName) ?? asString(bucket.limit_name) ?? "Codex";
+  const reached = asString(bucket.rateLimitReachedType) ?? asString(bucket.rate_limit_reached_type);
   const primary = rateWindow(limitId, limitName, "primary", "session", bucket.primary);
   const secondary = rateWindow(limitId, limitName, "secondary", "weekly", bucket.secondary);
-  return [primary, secondary].filter((entry): entry is RateLimitView => entry !== null);
+  return [primary, secondary]
+    .filter((entry): entry is RateLimitView => entry !== null)
+    .map((entry) => (reached ? { ...entry, reached: true } : entry));
 }
 
 export function parseAppServerRateLimits(value: unknown): RateLimitView[] {
@@ -186,9 +190,46 @@ export function parseAppServerRateLimits(value: unknown): RateLimitView[] {
   return parseRateBucket(result.rateLimits ?? result.rate_limits);
 }
 
+/** One full `account/rateLimits/read`: every bucket of one account, observed at one instant. */
+export interface UsageRead {
+  /** SHA-256 of the backend account id; null when the backend did not say whose usage this is. */
+  accountKey: string | null;
+  rateLimits: RateLimitView[];
+  observedAt: number;
+}
+
+export function parseAppServerRateLimitRead(value: unknown, observedAt = Date.now()): UsageRead {
+  const accountId = asString(asObject(value)?.accountId);
+  return {
+    accountKey: accountId ? createHash("sha256").update(accountId).digest("hex") : null,
+    rateLimits: parseAppServerRateLimits(value),
+    observedAt,
+  };
+}
+
+export type UsageRefreshReason = "initial" | "poll" | "notification" | "rollout" | "auth-change";
+
 const RATE_LIMIT_POLL_INTERVAL_MS = 5 * 60_000;
-const START_BACKOFF_STEPS_MS = [60_000, 120_000, 240_000, 480_000, 900_000] as const;
-const MAX_START_BACKOFF_MS = 900_000;
+// Notifications and rollout records arrive once per model call while any turn
+// runs, and each read is a backend round trip, so signal-driven reads are spaced.
+export const SIGNAL_REFRESH_MIN_GAP_MS = 10_000;
+const START_BACKOFF_STEPS_MS = [5_000, 15_000, 30_000, 60_000, 120_000] as const;
+const MAX_START_BACKOFF_MS = 120_000;
+
+class RecycledError extends Error {}
+class RequestTimeoutError extends Error {}
+
+export type SpawnAppServer = (executable: string) => ChildProcessWithoutNullStreams;
+
+const spawnAppServer: SpawnAppServer = (executable) =>
+  spawn(executable, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+
+// Reads asked for by a real need outrank reads asked for by a signal, and are
+// not held back by the signal gap.
+function strongerReason(left: UsageRefreshReason | null, right: UsageRefreshReason): UsageRefreshReason {
+  const signal = (reason: UsageRefreshReason | null) => reason === "notification" || reason === "rollout";
+  return left && !signal(left) ? left : signal(right) && left ? left : right;
+}
 
 function startBackoffMs(consecutiveFailures: number): number {
   const step = Math.min(Math.max(consecutiveFailures, 1), START_BACKOFF_STEPS_MS.length) - 1;
@@ -229,8 +270,26 @@ export class AppServerClient extends EventEmitter {
   #startFailures = 0;
   #startBlockedUntil = 0;
   #rateTimer: NodeJS.Timeout | null = null;
-  #rateRefreshPending = false;
+  #refreshInFlight: Promise<void> | null = null;
+  #refreshQueued: UsageRefreshReason | null = null;
+  #signalTimer: NodeJS.Timeout | null = null;
+  #lastRefreshStartedAt = 0;
+  #recyclePending = false;
+  // Bumped whenever the credentials may have changed; a read begun under an
+  // older generation belongs to the previous login and is never published.
+  #generation = 0;
   #disposed = false;
+  readonly #spawn: SpawnAppServer;
+  readonly #resolveExecutable: () => Promise<string>;
+
+  constructor(
+    spawnChild: SpawnAppServer = spawnAppServer,
+    resolveExecutable: () => Promise<string> = resolveCodexExecutable,
+  ) {
+    super();
+    this.#spawn = spawnChild;
+    this.#resolveExecutable = resolveExecutable;
+  }
 
   async listModels(): Promise<ModelOption[]> {
     await this.#ensureStarted();
@@ -247,21 +306,97 @@ export class AppServerClient extends EventEmitter {
     options: { skipInitialPoll?: boolean } = {},
   ): void {
     if (this.#rateTimer || this.#disposed) return;
-    const refresh = async (): Promise<void> => {
-      if (this.#rateRefreshPending || this.#disposed) return;
-      this.#rateRefreshPending = true;
-      try {
-        await this.#ensureStarted();
-        const response = await this.#request("account/rateLimits/read", {}, 30_000);
-        this.emit("rate-limits", parseAppServerRateLimits(response));
-      } catch (error) {
-        this.emit("rate-limit-error", error instanceof Error ? error : new Error(String(error)));
-      } finally {
-        this.#rateRefreshPending = false;
+    if (!options.skipInitialPoll) this.requestUsageRefresh("initial");
+    this.#rateTimer = setInterval(() => this.requestUsageRefresh("poll"), intervalMs);
+  }
+
+  /**
+   * The full read is the only source of numbers; everything else only asks for
+   * one. At most one read is in flight, and any number of requests made while it
+   * runs collapse into a single follow-up read.
+   */
+  requestUsageRefresh(reason: UsageRefreshReason): void {
+    if (this.#disposed) return;
+    // Until the restart happens the old child still answers for the old login.
+    if (this.#recyclePending) {
+      this.#refreshQueued = strongerReason(this.#refreshQueued, "auth-change");
+      return;
+    }
+    if (reason === "notification" || reason === "rollout") {
+      const waitMs = this.#lastRefreshStartedAt + SIGNAL_REFRESH_MIN_GAP_MS - Date.now();
+      if (this.#lastRefreshStartedAt > 0 && waitMs > 0) {
+        this.#signalTimer ??= setTimeout(() => {
+          this.#signalTimer = null;
+          this.requestUsageRefresh("poll");
+        }, waitMs);
+        return;
       }
-    };
-    if (!options.skipInitialPoll) void refresh();
-    this.#rateTimer = setInterval(() => void refresh(), intervalMs);
+    }
+    if (this.#refreshInFlight) {
+      this.#refreshQueued = strongerReason(this.#refreshQueued, reason);
+      return;
+    }
+    if (reason !== "notification" && reason !== "rollout" && this.#signalTimer) {
+      clearTimeout(this.#signalTimer);
+      this.#signalTimer = null;
+    }
+    this.#refreshInFlight = this.#readUsage().finally(() => {
+      this.#refreshInFlight = null;
+      const queued = this.#refreshQueued;
+      if (!queued) return;
+      this.#refreshQueued = null;
+      this.requestUsageRefresh(queued);
+    });
+  }
+
+  /**
+   * A running App Server keeps the credentials it started with, so a changed
+   * login only takes effect in a new child. A turn this notch started is not cut
+   * off for it: the restart waits until that turn finishes.
+   */
+  recycle(): void {
+    if (this.#disposed) return;
+    this.#generation += 1;
+    if (this.#signalTimer) clearTimeout(this.#signalTimer);
+    this.#signalTimer = null;
+    if (this.#activeTurns.size) {
+      this.#recyclePending = true;
+      return;
+    }
+    this.#recyclePending = false;
+    this.#refreshQueued = null;
+    this.#startFailures = 0;
+    this.#startBlockedUntil = 0;
+    if (this.#child) this.#stop(new RecycledError("App Server를 다시 시작합니다."), true);
+    this.requestUsageRefresh("auth-change");
+  }
+
+  async #readUsage(retry = true): Promise<void> {
+    this.#lastRefreshStartedAt = Date.now();
+    const generation = this.#generation;
+    try {
+      await this.#ensureStarted();
+      const response = await this.#request("account/rateLimits/read", {}, 30_000);
+      if (generation !== this.#generation || this.#recyclePending) {
+        this.#refreshQueued = strongerReason(this.#refreshQueued, "auth-change");
+        return;
+      }
+      this.emit("rate-limits", parseAppServerRateLimitRead(response));
+    } catch (error) {
+      if (error instanceof RecycledError) {
+        // The child was replaced under this read; the new one is read next.
+        this.#refreshQueued = strongerReason(this.#refreshQueued, "auth-change");
+        return;
+      }
+      // A child that is up but no longer answers never trips the start backoff,
+      // so it would stay wedged until the next poll. Replace it once. An error
+      // the server did answer with (logged out, offline) is not a wedge.
+      if (retry && error instanceof RequestTimeoutError && this.#child && !this.#activeTurns.size) {
+        this.#stop(new RecycledError("App Server가 응답하지 않아 다시 시작합니다."), true);
+        return this.#readUsage(false);
+      }
+      this.emit("rate-limit-error", error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   async startInstruction(options: StartInstructionOptions): Promise<void> {
@@ -300,6 +435,8 @@ export class AppServerClient extends EventEmitter {
     this.#disposed = true;
     if (this.#rateTimer) clearInterval(this.#rateTimer);
     this.#rateTimer = null;
+    if (this.#signalTimer) clearTimeout(this.#signalTimer);
+    this.#signalTimer = null;
     this.#stop(new Error("Codex Notch가 종료되었습니다."));
   }
 
@@ -318,8 +455,10 @@ export class AppServerClient extends EventEmitter {
       this.#startFailures = 0;
       this.#startBlockedUntil = 0;
     } catch (error) {
-      this.#startFailures += 1;
-      this.#startBlockedUntil = Date.now() + startBackoffMs(this.#startFailures);
+      if (!(error instanceof RecycledError)) {
+        this.#startFailures += 1;
+        this.#startBlockedUntil = Date.now() + startBackoffMs(this.#startFailures);
+      }
       throw error;
     } finally {
       this.#starting = null;
@@ -328,11 +467,8 @@ export class AppServerClient extends EventEmitter {
 
   async #start(): Promise<void> {
     if (this.#disposed) throw new Error("Codex 제어기가 종료되었습니다.");
-    const executable = await resolveCodexExecutable();
-    const child = spawn(executable, ["app-server"], {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const executable = await this.#resolveExecutable();
+    const child = this.#spawn(executable);
     trackChild(child);
     this.#child = child;
     this.#lines = readline.createInterface({ input: child.stdout });
@@ -356,7 +492,9 @@ export class AppServerClient extends EventEmitter {
     } catch (error) {
       // A half-open child would keep #ensureStarted from ever restarting it.
       const failure = error instanceof Error ? error : new Error(String(error));
-      this.#stop(failure);
+      // A recycle already stopped this child quietly; stopping again would
+      // report a transport loss that did not happen.
+      if (!(failure instanceof RecycledError)) this.#stop(failure);
       throw failure;
     }
   }
@@ -385,9 +523,10 @@ export class AppServerClient extends EventEmitter {
     }
 
     if (message.method === "turn/completed") this.#handleTurnCompleted(message.params);
-    if (message.method === "account/rateLimits/updated") {
-      const rateLimits = parseAppServerRateLimits(message.params);
-      if (rateLimits.length) this.emit("rate-limits", rateLimits);
+    // The update is sparse (one bucket, no account id), so applying it would
+    // erase the other buckets. It only says a full read is worth doing.
+    if (message.method === "account/rateLimits/updated" || message.method === "account/updated") {
+      this.requestUsageRefresh("notification");
     }
   }
 
@@ -399,6 +538,7 @@ export class AppServerClient extends EventEmitter {
     const active = this.#activeTurns.get(turnId);
     if (!active) return;
     this.#activeTurns.delete(turnId);
+    if (this.#recyclePending && !this.#activeTurns.size) queueMicrotask(() => this.recycle());
     const status = asString(turn?.status);
     const error = asObject(turn?.error);
     const completed = status === "completed";
@@ -435,7 +575,7 @@ export class AppServerClient extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
-        reject(new Error(`${method} 응답 시간이 초과되었습니다.`));
+        reject(new RequestTimeoutError(`${method} 응답 시간이 초과되었습니다.`));
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timer });
       try {
@@ -455,7 +595,7 @@ export class AppServerClient extends EventEmitter {
     this.#child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
-  #stop(error: Error): void {
+  #stop(error: Error, quiet = false): void {
     const child = this.#child;
     if (child) killChild(child);
     this.#child = null;
@@ -467,6 +607,6 @@ export class AppServerClient extends EventEmitter {
     }
     this.#pending.clear();
     this.#activeTurns.clear();
-    if (!this.#disposed) this.emit("transport-error", error);
+    if (!this.#disposed && !quiet) this.emit("transport-error", error);
   }
 }

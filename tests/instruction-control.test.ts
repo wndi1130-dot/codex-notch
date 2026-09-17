@@ -121,6 +121,7 @@ test("starts rate-limit telemetry only once a model list is requested", async ()
     new EventEmitter() as unknown as CodexService,
     client as unknown as AppServerClient,
     rateCache({
+      accountKey: "account",
       observedAt: now,
       rateLimits: [{
         id: "codex:weekly",
@@ -151,9 +152,18 @@ test("reports app server transport failures once on the instruction status strea
     dispose(): void {}
   }
 
+  class UsageService extends EventEmitter {
+    readonly usageErrors: string[] = [];
+
+    setUsageError(reason: string): void {
+      this.usageErrors.push(reason);
+    }
+  }
+
   const client = new FakeClient();
+  const service = new UsageService();
   const controller = new InstructionController(
-    new EventEmitter() as unknown as CodexService,
+    service as unknown as CodexService,
     client as unknown as AppServerClient,
     rateCache(),
   );
@@ -175,6 +185,8 @@ test("reports app server transport failures once on the instruction status strea
   assert.equal(statuses[1]?.threadId, target().threadId);
   assert.equal(statuses[1]?.state, "error");
   assert.match(statuses[1]?.message ?? "", /Codex App Server 연결이 끊겼습니다/);
+  // An idle disconnect must also stop the gauge from claiming a live value.
+  assert.equal(service.usageErrors.length, 2);
   controller.dispose();
 });
 

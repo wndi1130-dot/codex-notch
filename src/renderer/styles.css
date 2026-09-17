@@ -1846,6 +1846,16 @@ button:focus-visible,
   opacity: 0;
 }
 
+/* Without a number the value pill carries the reason instead: … while the first
+   read is pending, — when usage cannot be read. A last known value is dimmed. */
+.limit-ring[data-has-rate="false"]:is([data-usage-state="checking"], [data-usage-state="unavailable"], [data-usage-state="live"], [data-usage-state="cached"]) #limit-value {
+  opacity: 0.72;
+}
+
+.limit-ring[data-usage-state="cached"] #limit-value {
+  opacity: 0.6;
+}
+
 /* ── liquid gauge ─────────────────────────────────────────────────────────── */
 /* Drift is a compositor-only transform on a triple-wavelength path, so the
    animation costs nothing on the main thread. `transition: d` is what tweens
