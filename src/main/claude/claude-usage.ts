@@ -120,12 +120,23 @@ export interface ClaudeUsageReaderOptions {
  * shell on Windows, and the notch is launched through Explorer so the npm
  * directory is not guaranteed to be on its PATH either.
  */
+// Directory names are versions, and a string sort puts "2.1.9" above "2.1.219".
+function compareVersionsDescending(left: string, right: string): number {
+  const a = left.split(".").map((part) => Number.parseInt(part, 10));
+  const b = right.split(".").map((part) => Number.parseInt(part, 10));
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    const difference = (Number.isNaN(b[index]) ? -1 : b[index] ?? 0) - (Number.isNaN(a[index]) ? -1 : a[index] ?? 0);
+    if (difference) return difference;
+  }
+  return right.localeCompare(left);
+}
+
 export function resolveClaudeCommand(home = os.homedir()): string {
   if (process.platform !== "win32") return "claude";
 
   const nativeRoot = path.join(home, "AppData", "Local", "Claude-3p", "claude-code");
   try {
-    const versions = readdirSync(nativeRoot).sort().reverse();
+    const versions = readdirSync(nativeRoot).sort(compareVersionsDescending);
     for (const version of versions) {
       const candidate = path.join(nativeRoot, version, "claude.exe");
       if (existsSync(candidate)) return candidate;

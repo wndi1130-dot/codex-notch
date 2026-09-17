@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import {
   ClaudeUsageReader,
@@ -125,5 +128,20 @@ test("resolves an executable the notch can actually spawn", () => {
     assert.ok(resolved.includes("\\") || resolved.includes("/"), "절대 경로여야 한다");
   } else {
     assert.equal(resolved, "claude");
+  }
+});
+
+test("picks the newest native build by version number, not by string order", () => {
+  if (process.platform !== "win32") return;
+  const home = mkdtempSync(path.join(os.tmpdir(), "codex-notch-claude-"));
+  try {
+    const root = path.join(home, "AppData", "Local", "Claude-3p", "claude-code");
+    for (const version of ["2.1.9", "2.1.219", "2.1.12"]) {
+      mkdirSync(path.join(root, version), { recursive: true });
+      writeFileSync(path.join(root, version, "claude.exe"), "");
+    }
+    assert.equal(resolveClaudeCommand(home), path.join(root, "2.1.219", "claude.exe"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
