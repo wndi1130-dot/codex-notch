@@ -109,24 +109,61 @@ export class ClaudeService extends EventEmitter {
   readonly #usage: ClaudeUsageReader;
   #rateLimits: RateLimitView[] = [];
   #usageTimer: NodeJS.Timeout | null = null;
+  #usageGeneration = 0;
+  #running = false;
+  readonly #usagePollIntervalMs: number;
+  readonly #storePollIntervalMs: number;
   readonly #rateHistory = new Map<string, RateObservation[]>();
 
-  constructor(store = new ClaudeSessionStore(), usage = new ClaudeUsageReader()) {
+  constructor(
+    store = new ClaudeSessionStore(),
+    usage = new ClaudeUsageReader(),
+    options: { usagePollIntervalMs?: number; storePollIntervalMs?: number } = {},
+  ) {
     super();
     this.#usage = usage;
     this.#store = store;
+    this.#usagePollIntervalMs = options.usagePollIntervalMs ?? USAGE_POLL_INTERVAL_MS;
+    this.#storePollIntervalMs = options.storePollIntervalMs ?? 1_000;
     this.#present = existsSync(this.#store.projectsRoot);
     this.#store.on("change", () => this.#rebuild());
   }
 
-  /** Spawning the CLI is expensive, so the quota is probed on a slow cadence. */
+  /**
+   * Spawning the CLI is expensive. Never do it unless the registry's latest completed
+   * poll proves at least one Claude Code session is alive.
+   */
   #refreshUsage(): void {
+    if (!this.#running || this.#store.liveRegistryCount === 0) return;
+    const generation = this.#usageGeneration;
     void this.#usage.read().then((rates) => {
+      if (
+        !this.#running ||
+        generation !== this.#usageGeneration ||
+        this.#store.liveRegistryCount === 0
+      ) return;
       if (!rates.length) return;
       this.#rateLimits = rates;
       this.#recordRateHistory(rates, Date.now());
       this.#rebuild();
     });
+  }
+
+  /** Starts/stops quota probing as Claude Code itself appears/disappears. */
+  #reconcileUsageProbe(): void {
+    if (!this.#running || this.#store.liveRegistryCount === 0) {
+      if (this.#usageTimer) clearInterval(this.#usageTimer);
+      this.#usageTimer = null;
+      // Any already-running probe belongs to the old liveness generation. Its CLI may
+      // finish normally, but its result can no longer repaint the Notch.
+      this.#usageGeneration += 1;
+      return;
+    }
+    if (this.#usageTimer) return;
+    this.#usageGeneration += 1;
+    this.#refreshUsage();
+    this.#usageTimer = setInterval(() => this.#refreshUsage(), this.#usagePollIntervalMs);
+    this.#usageTimer.unref?.();
   }
 
   /**
@@ -158,13 +195,16 @@ export class ClaudeService extends EventEmitter {
   }
 
   start(): void {
-    this.#store.start();
+    if (this.#running) return;
+    this.#running = true;
+    this.#store.start(this.#storePollIntervalMs);
     this.#ticker = setInterval(() => this.#rebuild(), REBUILD_INTERVAL_MS);
-    this.#refreshUsage();
-    this.#usageTimer = setInterval(() => this.#refreshUsage(), USAGE_POLL_INTERVAL_MS);
+    this.#ticker.unref?.();
   }
 
   stop(): void {
+    this.#running = false;
+    this.#usageGeneration += 1;
     this.#store.stop();
     if (this.#usageTimer) clearInterval(this.#usageTimer);
     this.#usageTimer = null;
@@ -187,6 +227,7 @@ export class ClaudeService extends EventEmitter {
   }
 
   #rebuild(): void {
+    this.#reconcileUsageProbe();
     const now = Date.now();
     const parsed = this.#store.sessions();
     // Once Claude has been seen on the machine it stays present; before that the

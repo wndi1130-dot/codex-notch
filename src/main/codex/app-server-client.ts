@@ -311,6 +311,24 @@ export class AppServerClient extends EventEmitter {
   }
 
   /**
+   * Retires an idle App Server without permanently disposing this client.
+   * `dispose()` remains reserved for final Notch shutdown.
+   */
+  suspend(): boolean {
+    if (this.#disposed) return true;
+    if (this.#activeTurns.size || this.#pending.size || this.#refreshInFlight) return false;
+    this.#generation += 1;
+    if (this.#rateTimer) clearInterval(this.#rateTimer);
+    this.#rateTimer = null;
+    if (this.#signalTimer) clearTimeout(this.#signalTimer);
+    this.#signalTimer = null;
+    this.#refreshQueued = null;
+    this.#recyclePending = false;
+    if (this.#child) this.#stop(new RecycledError("Codex App Server를 유휴 종료합니다."), true);
+    return true;
+  }
+
+  /**
    * The full read is the only source of numbers; everything else only asks for
    * one. At most one read is in flight, and any number of requests made while it
    * runs collapse into a single follow-up read.
@@ -354,7 +372,7 @@ export class AppServerClient extends EventEmitter {
    * login only takes effect in a new child. A turn this notch started is not cut
    * off for it: the restart waits until that turn finishes.
    */
-  recycle(): void {
+  recycle(refreshUsage = true): void {
     if (this.#disposed) return;
     this.#generation += 1;
     if (this.#signalTimer) clearTimeout(this.#signalTimer);
@@ -368,7 +386,7 @@ export class AppServerClient extends EventEmitter {
     this.#startFailures = 0;
     this.#startBlockedUntil = 0;
     if (this.#child) this.#stop(new RecycledError("App Server를 다시 시작합니다."), true);
-    this.requestUsageRefresh("auth-change");
+    if (refreshUsage) this.requestUsageRefresh("auth-change");
   }
 
   async #readUsage(retry = true): Promise<void> {

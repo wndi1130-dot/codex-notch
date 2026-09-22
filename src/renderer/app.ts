@@ -173,7 +173,7 @@ let lastAnnouncedMessage = "";
 let lastAnnouncedMode: NotchSnapshot["mode"] | null = null;
 let lastAnnouncedAttention: AttentionKind | null = null;
 let modelPopoverOpen = false;
-let modelsLoading = true;
+let modelsLoading = false;
 let modelsRefreshing = false;
 let modelLoadError: string | null = null;
 let models: ModelOption[] = [];
@@ -192,7 +192,6 @@ const FOLD_ANIMATION_MS = 280;
 // window for long input. Codex keeps the App Server's own ceiling.
 const CLAUDE_INSTRUCTION_MAX_LENGTH = 300;
 const CODEX_INSTRUCTION_MAX_LENGTH = 1_200;
-const MODEL_REFRESH_MS = 60_000;
 const MINUTE_TEXT_REFRESH_MS = 60_000;
 const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
 const BASE_PHASE_FONT_SIZE = 12;
@@ -725,8 +724,8 @@ function renderControls(session: SessionProgress | null): void {
   const activeSession = Boolean(
     session && (session.mode === "thinking" || session.mode === "working" || session.mode === "waiting"),
   );
-  const unavailable = modelsLoading || Boolean(modelLoadError) || !preference || localOnly;
-  const controlsLocked = unavailable || busy;
+  const unavailable = modelsLoading || !preference || localOnly;
+  const controlsLocked = busy || localOnly;
 
   elements.modelToggle.disabled = controlsLocked;
   elements.modelToggle.setAttribute("aria-expanded", String(modelPopoverOpen && !controlsLocked));
@@ -735,13 +734,17 @@ function renderControls(session: SessionProgress | null): void {
   const effortCount = preference?.model.supportedReasoningEfforts.length ?? 0;
   elements.effortPrev.disabled = controlsLocked || effortCount < 2;
   elements.effortNext.disabled = controlsLocked || effortCount < 2;
-  setText(elements.modelValue, preference?.model.displayName ?? (modelsLoading ? "불러오는 중" : "사용 불가"));
+  setText(
+    elements.modelValue,
+    preference?.model.displayName ?? (modelsLoading ? "불러오는 중" : targetThreadId ? "불러오기" : "사용 불가"),
+  );
   setText(elements.effortValue, preference?.effort.toUpperCase() ?? "—");
   setText(elements.controlSummary,
     preference ? `${preference.model.displayName} · ${preference.effort.toUpperCase()}` : "제어할 Codex 작업 없음");
 
   elements.instructionInput.disabled = false;
-  elements.instructionSend.disabled = unavailable || busy || !elements.instructionInput.value.trim();
+  elements.instructionSend.disabled =
+    unavailable || Boolean(modelLoadError) || busy || !elements.instructionInput.value.trim();
   setText(elements.instructionSend,
     status?.state === "queued"
       ? "예약됨"
@@ -1880,6 +1883,10 @@ function activateActivitySurface(): void {
 async function toggleModelPopover(): Promise<void> {
   if (elements.modelToggle.disabled) return;
   if (!expanded) await setExpanded(true);
+  if (!models.length) {
+    await refreshModels();
+    if (!models.length) return;
+  }
   modelPopoverOpen = !modelPopoverOpen;
   render();
 }
@@ -2033,8 +2040,6 @@ window.codexNotch.onViewState((state) => {
   render();
 });
 
-void refreshModels();
-window.setInterval(() => void refreshModels(false), MODEL_REFRESH_MS);
 window.setInterval(refreshMinuteTexts, MINUTE_TEXT_REFRESH_MS);
 
 void window.codexNotch.getState().then((initial) => {

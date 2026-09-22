@@ -45,7 +45,9 @@ export class InstructionController extends EventEmitter {
   readonly #runningThreads = new Set<string>();
   #models: ModelOption[] = [];
   #modelsAt = 0;
-  #telemetryStarted = false;
+  #backendActive = false;
+  #idleTimer: NodeJS.Timeout | null = null;
+  readonly #idleSuspendMs: number;
   #lastError: string | null = null;
   #lastErrorScope: string | null = null;
   #lastThreadId: string | null = null;
@@ -54,17 +56,26 @@ export class InstructionController extends EventEmitter {
     service: CodexService,
     client = new AppServerClient(),
     rateCache: RateLimitCacheStore = new RateLimitCache(),
+    options: { idleSuspendMs?: number } = {},
   ) {
     super();
     this.#service = service;
     this.#client = client;
     this.#rateCache = rateCache;
+    this.#idleSuspendMs = options.idleSuspendMs ?? 30_000;
     this.#service.on("snapshot", () => void this.#flush());
-    this.#service.on("auth-changed", () => this.#client.recycle());
-    this.#service.on("usage-hint", () => this.#client.requestUsageRefresh("rollout"));
+    this.#service.on("auth-changed", () => this.#client.recycle(this.#backendActive));
+    this.#service.on("usage-hint", () => {
+      if (this.#backendActive) this.#client.requestUsageRefresh("rollout");
+    });
     this.#client.on("turn-status", (status: AppServerTurnStatus) => {
-      if (status.state === "running") this.#runningThreads.add(status.threadId);
-      else this.#runningThreads.delete(status.threadId);
+      if (status.state === "running") {
+        this.#runningThreads.add(status.threadId);
+        this.#cancelIdleSuspend();
+      } else {
+        this.#runningThreads.delete(status.threadId);
+        this.#scheduleIdleSuspend();
+      }
       this.#lastError = null;
       this.emit("status", statusFromTurn(status));
     });
@@ -87,15 +98,19 @@ export class InstructionController extends EventEmitter {
   }
 
   async models(force = false): Promise<ModelOption[]> {
-    this.#ensureTelemetry();
     if (!force && this.#models.length && Date.now() - this.#modelsAt < MODEL_CACHE_MS) {
       return this.#models;
     }
-    const models = await this.#client.listModels();
-    if (!models.length) throw new Error("사용 가능한 Codex 모델을 찾지 못했습니다.");
-    this.#models = models;
-    this.#modelsAt = Date.now();
-    return models;
+    this.#activateBackend();
+    try {
+      const models = await this.#client.listModels();
+      if (!models.length) throw new Error("사용 가능한 Codex 모델을 찾지 못했습니다.");
+      this.#models = models;
+      this.#modelsAt = Date.now();
+      return models;
+    } finally {
+      this.#scheduleIdleSuspend();
+    }
   }
 
   async submit(input: InstructionRequest): Promise<InstructionResult> {
@@ -153,20 +168,40 @@ export class InstructionController extends EventEmitter {
   }
 
   dispose(): void {
+    this.#cancelIdleSuspend();
     this.#queued.clear();
     this.#runningThreads.clear();
     this.#client.dispose();
   }
 
-  // Telemetry spawns the App Server, so it waits for a real instruction need
-  // instead of running from construction.
-  #ensureTelemetry(): void {
-    if (this.#telemetryStarted) return;
-    this.#telemetryStarted = true;
-    // The disk cache only ever holds the weekly bucket, and the rollout fallback
-    // does not carry the session window at all, so skipping the first poll would
-    // leave the session gauge blank for a full interval.
+  /** A real control need, never Notch construction, owns the backend lifetime. */
+  #activateBackend(): void {
+    this.#cancelIdleSuspend();
+    if (this.#backendActive) return;
+    this.#backendActive = true;
     this.#client.startRateLimitTelemetry(RATE_LIMIT_POLL_MS);
+  }
+
+  #cancelIdleSuspend(): void {
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = null;
+  }
+
+  #scheduleIdleSuspend(): void {
+    if (!this.#backendActive || this.#idleTimer) return;
+    if (this.#queued.size || this.#dispatching.size || this.#runningThreads.size) return;
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#queued.size || this.#dispatching.size || this.#runningThreads.size) return;
+      if (this.#client.suspend()) {
+        this.#backendActive = false;
+        return;
+      }
+      // A usage/RPC request raced this timer; let it settle and retry rather than
+      // interrupting an accepted request.
+      this.#scheduleIdleSuspend();
+    }, this.#idleSuspendMs);
+    this.#idleTimer.unref?.();
   }
 
   /**
@@ -218,10 +253,12 @@ export class InstructionController extends EventEmitter {
       this.#queued.delete(threadId);
       void this.#dispatch(target, queued.request);
     }
+    this.#scheduleIdleSuspend();
   }
 
   async #dispatch(target: CodexControlTarget, request: InstructionRequest): Promise<void> {
     if (this.#dispatching.has(target.threadId)) return;
+    this.#activateBackend();
     this.#dispatching.add(target.threadId);
     this.emit("status", {
       threadId: target.threadId,
@@ -250,6 +287,7 @@ export class InstructionController extends EventEmitter {
       } satisfies InstructionStatus);
     } finally {
       this.#dispatching.delete(target.threadId);
+      this.#scheduleIdleSuspend();
     }
   }
 }

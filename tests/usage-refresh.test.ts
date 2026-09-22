@@ -94,6 +94,15 @@ function harness(handler: Handler = defaultHandler) {
 
 function defaultHandler(message: RpcMessage, child: FakeAppServer): void {
   if (message.method === "initialize") child.reply(message.id, {});
+  if (message.method === "model/list") child.reply(message.id, {
+    data: [{
+      id: "gpt-5.6-sol",
+      displayName: "GPT-5.6-Sol",
+      isDefault: true,
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [{ reasoningEffort: "medium", description: null }],
+    }],
+  });
   if (message.method === "account/rateLimits/read") child.reply(message.id, TWO_BUCKETS);
   if (message.method === "thread/resume") child.reply(message.id, { thread: { id: "thread-1" } });
   if (message.method === "turn/start") child.reply(message.id, { turn: { id: "turn-1" } });
@@ -155,6 +164,37 @@ test("recycle replaces the child once, reads again, and reports no transport los
   assert.equal(readCount(), 2);
   assert.equal(reads.length, 2);
   assert.equal(transport.length, 0);
+  client.dispose();
+});
+
+test("idle suspend retires the child without permanently disposing the client", async () => {
+  const { client, children } = harness();
+  client.startRateLimitTelemetry(60 * 60_000);
+  await settle();
+  assert.equal(children.length, 1);
+  assert.equal(client.suspend(), true);
+  assert.equal(children[0]!.killed, true);
+
+  await client.listModels();
+  await settle();
+  assert.equal(children.length, 2, "the same client can cold-start again after idle suspension");
+  client.dispose();
+});
+
+test("idle suspend refuses to cut off an active Notch-started turn", async () => {
+  const { client, children } = harness();
+  await client.startInstruction({
+    threadId: "thread-1",
+    rolloutPath: "rollout.jsonl",
+    text: "hi",
+    model: "gpt-5.6-sol",
+    effort: "medium",
+  });
+  assert.equal(client.suspend(), false);
+  assert.equal(children[0]!.killed, false);
+  children[0]!.notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+  await settle();
+  assert.equal(client.suspend(), true);
   client.dispose();
 });
 

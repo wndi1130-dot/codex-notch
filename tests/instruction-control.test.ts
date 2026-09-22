@@ -67,6 +67,8 @@ test("dispatches a completed session directly to the selected Codex thread", asy
       return models();
     }
 
+    suspend(): boolean { return true; }
+
     async startInstruction(options: StartInstructionOptions): Promise<void> {
       this.calls.push(options);
     }
@@ -97,6 +99,71 @@ test("dispatches a completed session directly to the selected Codex thread", asy
   assert.equal(client.calls.length, 1);
   assert.equal(client.calls[0]?.threadId, target().threadId);
   assert.equal(client.calls[0]?.text, "완료된 작업을 이어서 테스트해줘");
+  controller.dispose();
+});
+
+test("suspends the Notch-owned App Server after an idle model/control request", async () => {
+  class IdleClient extends EventEmitter {
+    telemetry = 0;
+    suspends = 0;
+    startRateLimitTelemetry(): void { this.telemetry += 1; }
+    async listModels(): Promise<ModelOption[]> { return models(); }
+    suspend(): boolean { this.suspends += 1; return true; }
+    dispose(): void {}
+  }
+
+  const client = new IdleClient();
+  const controller = new InstructionController(
+    new EventEmitter() as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 20 },
+  );
+
+  await controller.models();
+  assert.equal(client.telemetry, 1);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(client.suspends, 1);
+  controller.dispose();
+});
+
+test("keeps the backend while a Notch-started turn is running and suspends after completion", async () => {
+  class TurnClient extends EventEmitter {
+    suspends = 0;
+    startRateLimitTelemetry(): void {}
+    async listModels(): Promise<ModelOption[]> { return models(); }
+    suspend(): boolean { this.suspends += 1; return true; }
+    dispose(): void {}
+  }
+
+  const client = new TurnClient();
+  const controller = new InstructionController(
+    new EventEmitter() as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 20 },
+  );
+
+  await controller.models();
+  client.emit("turn-status", {
+    threadId: "thread-1",
+    state: "running",
+    message: "running",
+    model: "gpt-5.6-sol",
+    effort: "medium",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(client.suspends, 0);
+
+  client.emit("turn-status", {
+    threadId: "thread-1",
+    state: "completed",
+    message: "done",
+    model: "gpt-5.6-sol",
+    effort: "medium",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(client.suspends, 1);
   controller.dispose();
 });
 
