@@ -149,7 +149,7 @@ export function resolveClaudeCommand(home = os.homedir()): string {
 
 function runCli(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       command,
       args,
       {
@@ -165,6 +165,8 @@ function runCli(command: string, args: string[]): Promise<string> {
         else resolve(stdout);
       },
     );
+    // `-p` otherwise waits 3s for piped input that never comes.
+    child.stdin?.end();
   });
 }
 
@@ -194,6 +196,10 @@ export class ClaudeUsageReader {
         "/usage",
         "--no-session-persistence",
         "--strict-mcp-config",
+        // No settings files: the probe skips the user's hooks and plugins, which
+        // cost ~110MB and seconds per read, and /usage answers the same without them.
+        // The `=` form keeps the empty value intact through a `.cmd` shell too.
+        "--setting-sources=",
         "--output-format",
         "text",
       ]);

@@ -115,7 +115,15 @@ test("asks the vendor CLI instead of touching the user's credentials", async () 
 
   assert.deepEqual(seen, {
     command: "claude.cmd",
-    args: ["-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--output-format", "text"],
+    args: [
+      "-p",
+      "/usage",
+      "--no-session-persistence",
+      "--strict-mcp-config",
+      "--setting-sources=",
+      "--output-format",
+      "text",
+    ],
   });
 });
 
