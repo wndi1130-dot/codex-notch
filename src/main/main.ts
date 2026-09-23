@@ -828,9 +828,6 @@ function ensureWindow(forceRaise = false): BrowserWindow | null {
 // GPU process alone held ~90MB of private memory to composite it. Software
 // compositing draws the same transparent, shaped window for a fraction of that.
 app.disableHardwareAcceleration();
-// With nothing left for it to accelerate, a separate GPU process is just another
-// process baseline; run the software compositor inside the browser process.
-app.commandLine.appendSwitch("in-process-gpu");
 
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) {
