@@ -545,6 +545,7 @@ function sendViewState(target: BrowserWindow | null = mainWindow): void {
 
 function applyViewState(nextFolded: boolean, nextExpanded: boolean, push: boolean): void {
   folded = nextFolded;
+  claudeService.setFolded(folded);
   expanded = nextFolded ? false : nextExpanded;
   preferences.folded = folded;
   preferences.expanded = expanded;
@@ -848,6 +849,7 @@ if (!singleInstance) {
     expanded = preferences.expanded;
     // Always present, so quitting is never a one-way door.
     ensureLauncherShortcuts();
+    claudeService.setFolded(folded);
     // Lets a session hook decide in microseconds whether the notch is already up.
     startMarkerHeartbeat(Date.now());
     if (preferences.launchAtLogin) configureLoginLaunch();

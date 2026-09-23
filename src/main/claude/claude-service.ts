@@ -28,6 +28,9 @@ const SNAPSHOT_ARTIFACT_LIMIT = 20;
 const REBUILD_INTERVAL_MS = 1_000;
 // Each probe spawns a CLI process, so it runs on a slow cadence of its own.
 const USAGE_POLL_INTERVAL_MS = 5 * 60_000;
+// A folded notch shows no gauge, and each probe peaks near 450MB, so it only
+// needs to keep limit notices roughly current.
+const FOLDED_USAGE_POLL_INTERVAL_MS = 20 * 60_000;
 const MAX_RATE_HISTORY_IDS = 12;
 const USAGE_WINDOW_MS = 24 * 60 * 60_000;
 const USAGE_SLICE_LIMIT = 6;
@@ -112,18 +115,27 @@ export class ClaudeService extends EventEmitter {
   #usageGeneration = 0;
   #running = false;
   readonly #usagePollIntervalMs: number;
+  readonly #foldedUsagePollIntervalMs: number;
+  #folded = false;
+  #lastUsageProbeAt = 0;
   readonly #storePollIntervalMs: number;
   readonly #rateHistory = new Map<string, RateObservation[]>();
 
   constructor(
     store = new ClaudeSessionStore(),
     usage = new ClaudeUsageReader(),
-    options: { usagePollIntervalMs?: number; storePollIntervalMs?: number } = {},
+    options: {
+      usagePollIntervalMs?: number;
+      foldedUsagePollIntervalMs?: number;
+      storePollIntervalMs?: number;
+    } = {},
   ) {
     super();
     this.#usage = usage;
     this.#store = store;
     this.#usagePollIntervalMs = options.usagePollIntervalMs ?? USAGE_POLL_INTERVAL_MS;
+    this.#foldedUsagePollIntervalMs =
+      options.foldedUsagePollIntervalMs ?? FOLDED_USAGE_POLL_INTERVAL_MS;
     this.#storePollIntervalMs = options.storePollIntervalMs ?? 1_000;
     this.#present = existsSync(this.#store.projectsRoot);
     this.#store.on("change", () => this.#rebuild());
@@ -135,6 +147,7 @@ export class ClaudeService extends EventEmitter {
    */
   #refreshUsage(): void {
     if (!this.#running || this.#store.liveRegistryCount === 0) return;
+    this.#lastUsageProbeAt = Date.now();
     const generation = this.#usageGeneration;
     void this.#usage.read().then((rates) => {
       if (
@@ -162,8 +175,26 @@ export class ClaudeService extends EventEmitter {
     if (this.#usageTimer) return;
     this.#usageGeneration += 1;
     this.#refreshUsage();
-    this.#usageTimer = setInterval(() => this.#refreshUsage(), this.#usagePollIntervalMs);
+    this.#scheduleUsageProbe();
+  }
+
+  #scheduleUsageProbe(): void {
+    if (this.#usageTimer) clearInterval(this.#usageTimer);
+    const interval = this.#folded ? this.#foldedUsagePollIntervalMs : this.#usagePollIntervalMs;
+    this.#usageTimer = setInterval(() => this.#refreshUsage(), interval);
     this.#usageTimer.unref?.();
+  }
+
+  /** Folded, the gauge is out of sight, so quota probes slow down until it opens. */
+  setFolded(folded: boolean): void {
+    if (folded === this.#folded) return;
+    this.#folded = folded;
+    if (!this.#usageTimer) return;
+    // Opening after a long folded stretch should not show a gauge 20 minutes old.
+    if (!folded && Date.now() - this.#lastUsageProbeAt >= this.#usagePollIntervalMs) {
+      this.#refreshUsage();
+    }
+    this.#scheduleUsageProbe();
   }
 
   /**

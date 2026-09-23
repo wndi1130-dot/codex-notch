@@ -74,3 +74,31 @@ test("starts usage probing only for a live Claude registry and stops scheduling 
     await rm(f.root, { recursive: true, force: true });
   }
 });
+
+test("probes usage on the slow cadence while folded and catches up when unfolded", async () => {
+  const f = await fixture();
+  let calls = 0;
+  try {
+    await registry(f.sessions, 4_343);
+    const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: () => true });
+    const usage = new ClaudeUsageReader({ run: async () => { calls += 1; return ""; } });
+    const service = new ClaudeService(store, usage, {
+      usagePollIntervalMs: 20,
+      foldedUsagePollIntervalMs: 10_000,
+      storePollIntervalMs: 10,
+    });
+    service.setFolded(true);
+    service.start();
+    await store.poll();
+    await wait(120);
+    assert.equal(calls, 1, "folded: only the first probe should run within the slow interval");
+
+    service.setFolded(false);
+    assert.equal(calls, 2, "unfolding after a stale probe should refresh at once");
+    await wait(70);
+    service.stop();
+    assert.ok(calls >= 3, "unfolded: the normal cadence should resume");
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
