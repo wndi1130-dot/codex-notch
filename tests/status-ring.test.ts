@@ -26,12 +26,12 @@ test("draws the limit as liquid instead of a clock face", async () => {
   assert.doesNotMatch(html, /ring-hand|limit-liquid|ring-inner/);
   assert.doesNotMatch(app, /triggerLiquidSlosh|updateLiquidMotion|LIQUID_WAVE_PATTERN_COUNT/);
 
-  // Two counter-drifting waves, tweened by `transition: d`, on compositor-only
-  // transforms. Losing any of these silently turns the surface flat again.
+  // Two layered waves, tweened between levels by `transition: d`. The surface
+  // no longer loops: under software compositing each looping SVG animation
+  // restyled and repainted the notch every frame (09-28, ~11% of a core).
   assert.match(styles, /\.liquid-wave\s*\{[\s\S]*?transition:[\s\S]*?\bd 900ms/);
-  assert.match(styles, /@keyframes liquid-drift-left\s*\{[\s\S]*?translateX\(-32px\)/);
-  assert.match(styles, /@keyframes liquid-drift-right\s*\{[\s\S]*?translateX\(21px\)/);
-  assert.match(styles, /\.liquid-gauge\.is-calm \.liquid-tilt[\s\S]*?animation:\s*none/);
+  assert.doesNotMatch(styles, /liquid-(drift|tilt|bob|bubble)[\w-]*\s+[\d.]+s[^;]*infinite/);
+  assert.doesNotMatch(styles, /agent-core-pulse/);
 
   assert.match(gauge, /FRONT_WAVELENGTH = 32/);
   assert.match(gauge, /BACK_WAVELENGTH = 21/);

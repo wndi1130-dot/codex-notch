@@ -874,6 +874,11 @@ export class JsonlSessionStore extends EventEmitter {
     this.#timer = null;
   }
 
+  /** Takes effect from the next poll; a folded notch asks for a slower one. */
+  setActiveInterval(intervalMs: number): void {
+    this.#activeIntervalMs = intervalMs;
+  }
+
   snapshots(): ParsedSession[] {
     return [...this.#cache.values()]
       .sort((left, right) => right.session.updatedAt - left.session.updatedAt)

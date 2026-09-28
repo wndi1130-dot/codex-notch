@@ -326,6 +326,11 @@ export class ClaudeSessionStore extends EventEmitter {
     this.#timer = null;
   }
 
+  /** Takes effect from the next poll; a folded notch asks for a slower one. */
+  setActiveInterval(intervalMs: number): void {
+    this.#activeIntervalMs = intervalMs;
+  }
+
   sessions(): SessionProgress[] {
     return [...this.#cache.values()]
       .map((entry) => entry.session)

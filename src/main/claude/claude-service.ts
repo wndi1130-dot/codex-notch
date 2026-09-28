@@ -25,7 +25,10 @@ const ACTIVE_MODES = new Set<SessionProgress["mode"]>(["thinking", "working", "w
 const ACTIVE_MAX_AGE_MS = 45 * 60_000;
 const MAX_VISIBLE_SESSIONS = 8;
 const SNAPSHOT_ARTIFACT_LIMIT = 20;
-const REBUILD_INTERVAL_MS = 1_000;
+// Transcripts are re-read every 2s while the notch is open and every 5s while
+// folded; the rebuild only has to keep pace with them.
+const OPEN_POLL_INTERVAL_MS = 2_000;
+const FOLDED_POLL_INTERVAL_MS = 5_000;
 // Each probe spawns a CLI process, so it runs on a slow cadence of its own.
 const USAGE_POLL_INTERVAL_MS = 5 * 60_000;
 // A folded notch shows no gauge, and each probe peaks near 450MB, so it only
@@ -119,6 +122,7 @@ export class ClaudeService extends EventEmitter {
   #folded = false;
   #lastUsageProbeAt = 0;
   readonly #storePollIntervalMs: number;
+  readonly #foldedStorePollIntervalMs: number;
   readonly #rateHistory = new Map<string, RateObservation[]>();
 
   constructor(
@@ -128,6 +132,7 @@ export class ClaudeService extends EventEmitter {
       usagePollIntervalMs?: number;
       foldedUsagePollIntervalMs?: number;
       storePollIntervalMs?: number;
+      foldedStorePollIntervalMs?: number;
     } = {},
   ) {
     super();
@@ -136,7 +141,8 @@ export class ClaudeService extends EventEmitter {
     this.#usagePollIntervalMs = options.usagePollIntervalMs ?? USAGE_POLL_INTERVAL_MS;
     this.#foldedUsagePollIntervalMs =
       options.foldedUsagePollIntervalMs ?? FOLDED_USAGE_POLL_INTERVAL_MS;
-    this.#storePollIntervalMs = options.storePollIntervalMs ?? 1_000;
+    this.#storePollIntervalMs = options.storePollIntervalMs ?? OPEN_POLL_INTERVAL_MS;
+    this.#foldedStorePollIntervalMs = options.foldedStorePollIntervalMs ?? FOLDED_POLL_INTERVAL_MS;
     this.#present = existsSync(this.#store.projectsRoot);
     this.#store.on("change", () => this.#rebuild());
   }
@@ -189,6 +195,8 @@ export class ClaudeService extends EventEmitter {
   setFolded(folded: boolean): void {
     if (folded === this.#folded) return;
     this.#folded = folded;
+    this.#store.setActiveInterval(this.#storePollMs());
+    if (this.#ticker) this.#startTicker();
     if (!this.#usageTimer) return;
     // Opening after a long folded stretch should not show a gauge 20 minutes old.
     if (!folded && Date.now() - this.#lastUsageProbeAt >= this.#usagePollIntervalMs) {
@@ -228,8 +236,17 @@ export class ClaudeService extends EventEmitter {
   start(): void {
     if (this.#running) return;
     this.#running = true;
-    this.#store.start(this.#storePollIntervalMs);
-    this.#ticker = setInterval(() => this.#rebuild(), REBUILD_INTERVAL_MS);
+    this.#store.start(this.#storePollMs());
+    this.#startTicker();
+  }
+
+  #storePollMs(): number {
+    return this.#folded ? this.#foldedStorePollIntervalMs : this.#storePollIntervalMs;
+  }
+
+  #startTicker(): void {
+    if (this.#ticker) clearInterval(this.#ticker);
+    this.#ticker = setInterval(() => this.#rebuild(), this.#storePollMs());
     this.#ticker.unref?.();
   }
 

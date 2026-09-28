@@ -33,6 +33,10 @@ import {
 } from "./rate-limit-cache";
 
 const ACTIVE_MODES = new Set(["thinking", "working", "waiting"]);
+// The notch is glanced at, not watched: rollouts are re-read every 2s while it
+// is open and every 5s while folded, where only the status sliver shows.
+const OPEN_POLL_INTERVAL_MS = 2_000;
+const FOLDED_POLL_INTERVAL_MS = 5_000;
 // A single tool call can run for a long time without appending anything to the
 // rollout — a build, a test suite, a sleep. `updatedAt` only tracks the last
 // written record, so a short cutoff makes a healthy session blink out of the
@@ -296,6 +300,7 @@ export class CodexService extends EventEmitter {
   #present = false;
   #ticker: NodeJS.Timeout | null = null;
   #tickCount = 0;
+  #folded = false;
   // `undefined` until the first read says whose usage this is.
   #accountKey: string | null | undefined = undefined;
   // False from a possible login change until the next successful read.
@@ -334,13 +339,30 @@ export class CodexService extends EventEmitter {
   }
 
   start(): void {
-    this.#store.start();
+    this.#store.start(this.#pollIntervalMs());
     void this.checkAuth();
+    this.#startTicker();
+  }
+
+  /** Folded, only the status sliver is on screen, so everything re-reads slower. */
+  setFolded(folded: boolean): void {
+    if (folded === this.#folded) return;
+    this.#folded = folded;
+    this.#store.setActiveInterval(this.#pollIntervalMs());
+    if (this.#ticker) this.#startTicker();
+  }
+
+  #pollIntervalMs(): number {
+    return this.#folded ? FOLDED_POLL_INTERVAL_MS : OPEN_POLL_INTERVAL_MS;
+  }
+
+  #startTicker(): void {
+    if (this.#ticker) clearInterval(this.#ticker);
     this.#ticker = setInterval(() => {
       this.#rebuild();
       this.#tickCount += 1;
       if (this.#authPending !== undefined || this.#tickCount % AUTH_CHECK_TICKS === 0) void this.checkAuth();
-    }, 1_000);
+    }, this.#pollIntervalMs());
   }
 
   stop(): void {

@@ -547,6 +547,7 @@ function sendViewState(target: BrowserWindow | null = mainWindow): void {
 function applyViewState(nextFolded: boolean, nextExpanded: boolean, push: boolean): void {
   folded = nextFolded;
   claudeService.setFolded(folded);
+  codexService.setFolded(folded);
   expanded = nextFolded ? false : nextExpanded;
   preferences.folded = folded;
   preferences.expanded = expanded;
@@ -848,6 +849,7 @@ if (!singleInstance) {
     }
     folded = preferences.folded;
     claudeService.setFolded(folded);
+    codexService.setFolded(folded);
     expanded = preferences.expanded;
     // Always present, so quitting is never a one-way door.
     ensureLauncherShortcuts();

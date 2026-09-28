@@ -1856,10 +1856,11 @@ button:focus-visible,
 }
 
 /* ── liquid gauge ─────────────────────────────────────────────────────────── */
-/* Drift is a compositor-only transform on a triple-wavelength path, so the
-   animation costs nothing on the main thread. `transition: d` is what tweens
-   the surface between levels; Chromium interpolates it because every generated
-   path keeps the same command structure. */
+/* The surface is static: under software compositing every looping SVG
+   animation here restyled and repainted the notch 60 times a second.
+   `transition: d` still tweens the surface between levels; Chromium
+   interpolates it because every generated path keeps the same command
+   structure. */
 
 .liquid-gauge {
   --liquid-color: #8e8e93;
@@ -1874,41 +1875,12 @@ button:focus-visible,
     opacity 220ms ease;
 }
 
-.liquid-drift-front {
-  animation: liquid-drift-left 3.1s linear infinite;
-}
-
-.liquid-drift-back {
-  animation: liquid-drift-right 4.7s linear infinite;
-}
-
 .liquid-tilt {
-  animation: liquid-tilt 2.6s ease-in-out infinite;
   transform-origin: 32px 32px;
 }
 
-.liquid-bob {
-  animation: liquid-bob 1.9s ease-in-out infinite;
-}
-
 .liquid-bubble {
-  animation: liquid-bubble-rise 3.4s linear infinite;
-}
-
-/* Idle: slow the drift to a crawl and stop everything that is not pure drift.
-   The surface still moves, so the gauge never reads as a solid colour block. */
-.liquid-gauge.is-calm .liquid-drift-front {
-  animation-duration: 9s;
-}
-
-.liquid-gauge.is-calm .liquid-drift-back {
-  animation-duration: 13s;
-}
-
-.liquid-gauge.is-calm .liquid-tilt,
-.liquid-gauge.is-calm .liquid-bob,
-.liquid-gauge.is-calm .liquid-bubble {
-  animation: none;
+  display: none;
 }
 
 .liquid-gauge[data-empty="true"] .liquid-wave,
@@ -1924,71 +1896,13 @@ button:focus-visible,
   transition: stroke-dashoffset 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes liquid-drift-left {
-  to {
-    transform: translateX(-32px);
-  }
-}
 
-@keyframes liquid-drift-right {
-  to {
-    transform: translateX(21px);
-  }
-}
-
-@keyframes liquid-tilt {
-  0%,
-  100% {
-    transform: rotate(-1.5deg);
-  }
-
-  50% {
-    transform: rotate(1.5deg);
-  }
-}
-
-@keyframes liquid-bob {
-  0%,
-  100% {
-    transform: translateY(0.7px);
-  }
-
-  50% {
-    transform: translateY(-0.7px);
-  }
-}
-
-@keyframes liquid-bubble-rise {
-  0% {
-    opacity: 0;
-    transform: translateY(0);
-  }
-
-  14% {
-    opacity: 0.75;
-  }
-
-  100% {
-    opacity: 0;
-    transform: translateY(-28px);
-  }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .liquid-wave {
     transition-duration: 0.01ms;
   }
 
-  .liquid-drift-front,
-  .liquid-drift-back {
-    animation-duration: 18s;
-  }
-
-  .liquid-tilt,
-  .liquid-bob,
-  .liquid-bubble {
-    animation: none;
-  }
 }
 
 /* ── agent marks ──────────────────────────────────────────────────────────── */
@@ -2025,24 +1939,8 @@ button:focus-visible,
   height: 100%;
 }
 
-body[data-mode="thinking"] .agent-mark-claude .agent-mark-core,
-body[data-mode="working"] .agent-mark-claude .agent-mark-core {
-  animation: agent-core-pulse 2.1s ease-in-out infinite;
-  transform-origin: 32px 32px;
-}
-
-@keyframes agent-core-pulse {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-
-  50% {
-    opacity: 0.62;
-    transform: scale(1.28);
-  }
-}
+/* The Claude mark stays still while working; its pulse restyled the notch
+   every frame for as long as any Claude session ran. */
 
 /* ── Claude skin ──────────────────────────────────────────────────────────── */
 /* Codex is pure black with fluorescent signals, which is right for a black and
