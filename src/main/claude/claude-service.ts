@@ -305,11 +305,7 @@ export class ClaudeService extends EventEmitter {
     const signature = snapshotSignature(next);
     const changed = signature !== this.#snapshotSignature;
     this.#snapshotSignature = signature;
-    // A live session animates elapsedMs, so it emits on every tick; an idle notch
-    // emits only when the snapshot content itself changes.
-    const live = sessions.some(
-      (session) => ACTIVE_MODES.has(session.mode) || session.attention !== null,
-    );
-    if (live || changed) this.emit("snapshot", next);
+    // Only content changes are pushed; the renderer ticks elapsed time itself.
+    if (changed) this.emit("snapshot", next);
   }
 }

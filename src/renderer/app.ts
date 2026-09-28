@@ -447,13 +447,14 @@ function scheduleContentFit(): void {
   });
 }
 
+// Minutes only: a seconds clock repainted the whole notch every second for a
+// number nobody reads at that resolution.
 function formatDuration(milliseconds: number): string {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1_000));
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.max(0, Math.floor(milliseconds / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
   if (hours > 0) return `${hours}시간 ${minutes}분`;
-  return `${minutes}분 ${String(seconds).padStart(2, "0")}초`;
+  return totalMinutes > 0 ? `${minutes}분` : "1분 미만";
 }
 
 function formatSessionTime(session: SessionProgress): string {
@@ -1277,6 +1278,10 @@ function refreshStallText(): void {
 
 function refreshMinuteTexts(): void {
   if (folded && !foldTransition) return;
+  // Snapshots now arrive only when their content changes, so the minute clock
+  // owns every elapsed text, including the hub pods a full render redraws.
+  if (state.focused === null && state.agents.length > 1) scheduleRender();
+  refreshElapsedTexts();
   updateRateResetTexts();
   refreshStallText();
   updateSessionTimes();

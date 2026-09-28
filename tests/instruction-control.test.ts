@@ -102,6 +102,47 @@ test("dispatches a completed session directly to the selected Codex thread", asy
   controller.dispose();
 });
 
+test("dispatches a queued instruction once the session settles, with no further snapshot", async () => {
+  // Snapshots only come on content changes, so the one that says "idle" is the
+  // last one while the rollout is still inside its settle window.
+  const settledAt = Date.now();
+  class SettlingService extends EventEmitter {
+    controlTarget(): CodexControlTarget {
+      return target({ mode: "idle", updatedAt: settledAt });
+    }
+  }
+  class FakeClient extends EventEmitter {
+    readonly calls: StartInstructionOptions[] = [];
+    startRateLimitTelemetry(): void {}
+    async listModels(): Promise<ModelOption[]> { return models(); }
+    suspend(): boolean { return true; }
+    async startInstruction(options: StartInstructionOptions): Promise<void> { this.calls.push(options); }
+    dispose(): void {}
+  }
+
+  const service = new SettlingService();
+  const client = new FakeClient();
+  const controller = new InstructionController(
+    service as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+  );
+  const result = await controller.submit({
+    sessionId: target().sessionId,
+    text: "끝나면 이어서 해줘",
+    model: "gpt-5.6-sol",
+    effort: "medium",
+  });
+  assert.equal(result.state, "queued");
+  service.emit("snapshot");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(client.calls.length, 0, "still settling");
+
+  await new Promise((resolve) => setTimeout(resolve, 1_700));
+  assert.equal(client.calls.length, 1);
+  controller.dispose();
+});
+
 test("suspends the Notch-owned App Server after an idle model/control request", async () => {
   class IdleClient extends EventEmitter {
     telemetry = 0;

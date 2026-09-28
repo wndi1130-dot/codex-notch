@@ -79,6 +79,7 @@ const RENDERER_RETRY_LIMIT = 5;
 const PREFERENCES_FILE = "notch-preferences.json";
 const TRAY_ICON_SIZE = 16;
 const CLAUDE_QUEUE_POLL_MS = 2_000;
+const NOTIFIER_RECHECK_MS = 30_000;
 const QUIET_SHORT_MS = 30 * 60_000;
 const QUIET_LONG_MS = 2 * 60 * 60_000;
 const CLAUDE_INSTRUCTION_REJECTIONS: Record<EnqueueRejection, string> = {
@@ -880,6 +881,12 @@ if (!singleInstance) {
     codexService.start();
     claudeService.start();
     instructionController.startUsageTelemetry();
+    // Snapshots are pushed only on change, but a stall notice fires once enough
+    // quiet time has passed — which is exactly when nothing changes.
+    setInterval(() => {
+      notifier?.handle(codexService.snapshot());
+      notifier?.handle(claudeService.snapshot());
+    }, NOTIFIER_RECHECK_MS).unref();
     // Quiet by design: it downloads in the background and installs on quit.
     updater = startUpdater(app.isPackaged, (message) => console.info("Codex Notch update", message));
     startWindowGuard();

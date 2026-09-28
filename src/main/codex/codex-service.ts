@@ -563,12 +563,10 @@ export class CodexService extends EventEmitter {
     const signature = snapshotSignature(next);
     const changed = signature !== this.#snapshotSignature;
     this.#snapshotSignature = signature;
-    // A live session animates elapsedMs, so it emits on every tick; a fully
-    // idle notch emits only when the snapshot content itself changes.
-    const live = sessions.some(
-      (session) => ACTIVE_MODES.has(session.mode) || session.attention !== null,
-    );
-    if (live || changed) this.emit("snapshot", next);
+    // Only content changes are pushed. elapsedMs alone used to emit every tick
+    // while a session was live, which repainted the notch once a second; the
+    // renderer keeps its own minute clock from `startedAt` instead.
+    if (changed) this.emit("snapshot", next);
   }
 
   /**

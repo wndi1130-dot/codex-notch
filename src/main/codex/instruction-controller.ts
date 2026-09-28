@@ -63,6 +63,7 @@ export class InstructionController extends EventEmitter {
   readonly #resetReadDelayMs: number;
   #usageSafetyTimer: NodeJS.Timeout | null = null;
   #resetReadTimer: NodeJS.Timeout | null = null;
+  #settleTimer: NodeJS.Timeout | null = null;
   #lastError: string | null = null;
   #lastErrorScope: string | null = null;
   #lastThreadId: string | null = null;
@@ -218,6 +219,8 @@ export class InstructionController extends EventEmitter {
     this.#usageSafetyTimer = null;
     if (this.#resetReadTimer) clearTimeout(this.#resetReadTimer);
     this.#resetReadTimer = null;
+    if (this.#settleTimer) clearTimeout(this.#settleTimer);
+    this.#settleTimer = null;
     this.#queued.clear();
     this.#runningThreads.clear();
     this.#client.dispose();
@@ -325,6 +328,15 @@ export class InstructionController extends EventEmitter {
       if (shouldQueueInstruction(target)) continue;
       this.#queued.delete(threadId);
       void this.#dispatch(target, queued.request);
+    }
+    // Snapshots only come on content changes now, so a session that went idle
+    // and is still settling sends no further one; look again ourselves.
+    if (this.#queued.size && !this.#settleTimer) {
+      this.#settleTimer = setTimeout(() => {
+        this.#settleTimer = null;
+        void this.#flush();
+      }, SETTLE_MS);
+      this.#settleTimer.unref?.();
     }
     this.#scheduleIdleSuspend();
   }

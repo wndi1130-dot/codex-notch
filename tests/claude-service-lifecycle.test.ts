@@ -9,6 +9,13 @@ import { ClaudeUsageReader } from "../src/main/claude/claude-usage";
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// A failed assertion skips the in-test stop(), and a running store keeps the
+// file's process alive, which used to hang the whole `npm test` run.
+const running: ClaudeService[] = [];
+test.afterEach(() => {
+  for (const service of running.splice(0)) service.stop();
+});
+
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), "notch-claude-lifecycle-"));
   const sessions = path.join(root, "sessions");
@@ -35,6 +42,7 @@ test("does not spawn Claude usage probes while no live Claude registry session e
     const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: () => false });
     const usage = new ClaudeUsageReader({ run: async () => { calls += 1; return ""; } });
     const service = new ClaudeService(store, usage, { usagePollIntervalMs: 20, storePollIntervalMs: 10 });
+    running.push(service);
     service.start();
     await wait(90);
     service.stop();
@@ -53,6 +61,7 @@ test("starts usage probing only for a live Claude registry and stops scheduling 
     const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: (pid) => alive.has(pid) });
     const usage = new ClaudeUsageReader({ run: async () => { calls += 1; return ""; } });
     const service = new ClaudeService(store, usage, { usagePollIntervalMs: 20, storePollIntervalMs: 10 });
+    running.push(service);
     service.start();
 
     await wait(35);
@@ -88,6 +97,7 @@ test("probes usage on the slow cadence while folded and catches up when unfolded
       storePollIntervalMs: 10,
     });
     service.setFolded(true);
+    running.push(service);
     service.start();
     await store.poll();
     await wait(120);
