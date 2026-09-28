@@ -67,7 +67,10 @@ test("keeps a folded notch legible as running", async () => {
   // Folded, the notch is a 14px sliver. With no signal it reads as "not
   // running" — which is how the user reported it.
   assert.match(styles, /body\.folded \.notch::after[\s\S]{0,200}?background: var\(--status-color\)/);
-  assert.match(styles, /body\.folded\[data-mode="working"\] \.notch::after[\s\S]{0,120}?folded-pulse/);
+  // Working reads by brightness (idle is dimmed), not by a looping pulse: under
+  // software compositing a pulse redraws the window 60 times a second.
+  assert.match(styles, /body\.folded\[data-mode="idle"\] \.notch::after \{\s*opacity: 0\.3;/);
+  assert.doesNotMatch(styles, /body\.folded\[data-mode="(working|thinking)"\] \.notch::after/);
   // Attention must not stay quiet behind a fold.
   assert.match(styles, /body\.folded:not\(\[data-attention="none"\]\) \.notch::after/);
   assert.match(styles, /@keyframes folded-pulse/);

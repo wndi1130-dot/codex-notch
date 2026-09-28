@@ -304,10 +304,9 @@ body.folded[data-mode="idle"] .notch::after {
   opacity: 0.3;
 }
 
-body.folded[data-mode="thinking"] .notch::after,
-body.folded[data-mode="working"] .notch::after {
-  animation: folded-pulse 2.4s ease-in-out infinite;
-}
+/* Working is told from idle by brightness alone. A looping pulse here meant 60
+   composited frames a second for as long as any agent worked, and with software
+   compositing that cost about a fifth of a CPU core for a 2px line. */
 
 /* Attention is the one state that must not stay quiet behind a fold. */
 body.folded:not([data-attention="none"]) .notch::after {
