@@ -6,7 +6,12 @@ import type {
   ModelOption,
   NotchMode,
 } from "../../shared/contracts";
-import { AppServerClient, type AppServerTurnStatus, type UsageRead } from "./app-server-client";
+import {
+  AppServerClient,
+  type AppServerTurnStatus,
+  type UsageRead,
+  type UsageRefreshReason,
+} from "./app-server-client";
 import { CodexService, type CodexControlTarget } from "./codex-service";
 import { RateLimitCache, type RateLimitCacheStore } from "./rate-limit-cache";
 
@@ -15,6 +20,12 @@ const SETTLE_MS = 1_500;
 const MAX_INSTRUCTION_LENGTH = 1_200;
 const MODEL_CACHE_MS = 5 * 60_000;
 const RATE_LIMIT_POLL_MS = 5 * 60_000;
+// Usage moves only when Codex runs, and every local Codex turn is already a
+// rollout hint. The slow floor only catches use from other devices.
+const USAGE_SAFETY_READ_MS = 30 * 60_000;
+// A read slightly after the window resets, so the gauge refills instead of emptying.
+const RESET_READ_DELAY_MS = 5_000;
+const MAX_TIMER_MS = 2_147_483_647;
 
 interface QueuedInstruction {
   request: InstructionRequest;
@@ -48,6 +59,10 @@ export class InstructionController extends EventEmitter {
   #backendActive = false;
   #idleTimer: NodeJS.Timeout | null = null;
   readonly #idleSuspendMs: number;
+  readonly #usageSafetyReadMs: number;
+  readonly #resetReadDelayMs: number;
+  #usageSafetyTimer: NodeJS.Timeout | null = null;
+  #resetReadTimer: NodeJS.Timeout | null = null;
   #lastError: string | null = null;
   #lastErrorScope: string | null = null;
   #lastThreadId: string | null = null;
@@ -56,18 +71,25 @@ export class InstructionController extends EventEmitter {
     service: CodexService,
     client = new AppServerClient(),
     rateCache: RateLimitCacheStore = new RateLimitCache(),
-    options: { idleSuspendMs?: number } = {},
+    options: { idleSuspendMs?: number; usageSafetyReadMs?: number; resetReadDelayMs?: number } = {},
   ) {
     super();
     this.#service = service;
     this.#client = client;
     this.#rateCache = rateCache;
     this.#idleSuspendMs = options.idleSuspendMs ?? 30_000;
+    this.#usageSafetyReadMs = options.usageSafetyReadMs ?? USAGE_SAFETY_READ_MS;
+    this.#resetReadDelayMs = options.resetReadDelayMs ?? RESET_READ_DELAY_MS;
     this.#service.on("snapshot", () => void this.#flush());
-    this.#service.on("auth-changed", () => this.#client.recycle(this.#backendActive));
-    this.#service.on("usage-hint", () => {
-      if (this.#backendActive) this.#client.requestUsageRefresh("rollout");
+    this.#service.on("auth-changed", () => {
+      // A live child keeps the old credentials and is replaced; a suspended
+      // backend starts fresh with the new ones on the read below.
+      const wasActive = this.#backendActive;
+      this.#client.recycle(wasActive);
+      if (wasActive) this.#holdBackendForUsage();
+      else this.refreshUsage("auth-change");
     });
+    this.#service.on("usage-hint", () => this.refreshUsage("rollout"));
     this.#client.on("turn-status", (status: AppServerTurnStatus) => {
       if (status.state === "running") {
         this.#runningThreads.add(status.threadId);
@@ -82,6 +104,7 @@ export class InstructionController extends EventEmitter {
     this.#client.on("rate-limits", (read: UsageRead) => {
       this.#lastError = null;
       this.#service.setUsageRead(read);
+      this.#scheduleResetRead(read);
     });
     // A failed usage read belongs on the gauge, not on whichever thread happened
     // to receive the last instruction.
@@ -167,8 +190,34 @@ export class InstructionController extends EventEmitter {
     return { accepted: true, state: "starting", message: "Codex에 지시를 전달하는 중입니다." };
   }
 
+  /**
+   * The gauge's own lifetime: one read now, then the slow floor. Kept out of the
+   * constructor so building the controller still spawns nothing.
+   */
+  startUsageTelemetry(): void {
+    if (this.#usageSafetyTimer) return;
+    this.refreshUsage("initial");
+    this.#usageSafetyTimer = setInterval(() => this.refreshUsage("poll"), this.#usageSafetyReadMs);
+    this.#usageSafetyTimer.unref?.();
+  }
+
+  /**
+   * A usage read owns the backend only for as long as the read takes. A cold
+   * backend reads on start; a warm one takes the request as-is so signal reads
+   * stay spaced.
+   */
+  refreshUsage(reason: UsageRefreshReason): void {
+    if (this.#backendActive) this.#client.requestUsageRefresh(reason);
+    else this.#activateBackend();
+    this.#holdBackendForUsage();
+  }
+
   dispose(): void {
     this.#cancelIdleSuspend();
+    if (this.#usageSafetyTimer) clearInterval(this.#usageSafetyTimer);
+    this.#usageSafetyTimer = null;
+    if (this.#resetReadTimer) clearTimeout(this.#resetReadTimer);
+    this.#resetReadTimer = null;
     this.#queued.clear();
     this.#runningThreads.clear();
     this.#client.dispose();
@@ -180,6 +229,30 @@ export class InstructionController extends EventEmitter {
     if (this.#backendActive) return;
     this.#backendActive = true;
     this.#client.startRateLimitTelemetry(RATE_LIMIT_POLL_MS);
+  }
+
+  /** Restarts the idle countdown, so a run of hints keeps one child instead of respawning. */
+  #holdBackendForUsage(): void {
+    this.#cancelIdleSuspend();
+    this.#scheduleIdleSuspend();
+  }
+
+  /** A window that has reset drops off the gauge; read again right after it does. */
+  #scheduleResetRead(read: UsageRead): void {
+    const now = Date.now();
+    const nextReset = read.rateLimits
+      .map((rate) => rate.resetsAt)
+      .filter((resetsAt): resetsAt is number => resetsAt !== null && resetsAt > now)
+      .reduce<number | null>((soonest, resetsAt) => (soonest === null || resetsAt < soonest ? resetsAt : soonest), null);
+    if (this.#resetReadTimer) clearTimeout(this.#resetReadTimer);
+    this.#resetReadTimer = null;
+    if (nextReset === null) return;
+    const delay = Math.min(nextReset - now + this.#resetReadDelayMs, MAX_TIMER_MS);
+    this.#resetReadTimer = setTimeout(() => {
+      this.#resetReadTimer = null;
+      this.refreshUsage("poll");
+    }, delay);
+    this.#resetReadTimer.unref?.();
   }
 
   #cancelIdleSuspend(): void {

@@ -212,6 +212,106 @@ test("starts rate-limit telemetry only once a model list is requested", async ()
   controller.dispose();
 });
 
+class UsageClient extends EventEmitter {
+  telemetry = 0;
+  refreshes: string[] = [];
+  suspends = 0;
+  recycles: boolean[] = [];
+  startRateLimitTelemetry(): void { this.telemetry += 1; }
+  requestUsageRefresh(reason: string): void { this.refreshes.push(reason); }
+  recycle(refreshUsage: boolean): void { this.recycles.push(refreshUsage); }
+  suspend(): boolean { this.suspends += 1; return true; }
+  dispose(): void {}
+}
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test("reads usage once on start and lets the backend go idle again", async () => {
+  const client = new UsageClient();
+  const controller = new InstructionController(
+    new EventEmitter() as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 20 },
+  );
+
+  assert.equal(client.telemetry, 0, "building the controller spawns nothing");
+  controller.startUsageTelemetry();
+  controller.startUsageTelemetry();
+  assert.equal(client.telemetry, 1);
+  await wait(60);
+  assert.equal(client.suspends, 1);
+  controller.dispose();
+});
+
+test("a rollout hint wakes a suspended backend for one read", async () => {
+  const service = new EventEmitter();
+  const client = new UsageClient();
+  const controller = new InstructionController(
+    service as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 20 },
+  );
+
+  // Before 09-28 a hint while suspended was dropped, so the gauge never read.
+  service.emit("usage-hint");
+  assert.equal(client.telemetry, 1);
+  // A second hint while warm is a spaced signal read, not a second cold start.
+  service.emit("usage-hint");
+  assert.equal(client.telemetry, 1);
+  assert.deepEqual(client.refreshes, ["rollout"]);
+  await wait(60);
+  assert.equal(client.suspends, 1);
+
+  service.emit("usage-hint");
+  assert.equal(client.telemetry, 2, "the next hint cold-starts again");
+  controller.dispose();
+});
+
+test("a login change on a suspended backend reads with a fresh child", async () => {
+  const service = new EventEmitter();
+  const client = new UsageClient();
+  const controller = new InstructionController(
+    service as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 20 },
+  );
+
+  service.emit("auth-changed");
+  assert.deepEqual(client.recycles, [false]);
+  assert.equal(client.telemetry, 1);
+  controller.dispose();
+});
+
+test("reads again right after the soonest usage window resets", async () => {
+  const service = new EventEmitter() as EventEmitter & { setUsageRead: () => void };
+  service.setUsageRead = () => {};
+  const client = new UsageClient();
+  const controller = new InstructionController(
+    service as unknown as CodexService,
+    client as unknown as AppServerClient,
+    rateCache(),
+    { idleSuspendMs: 60_000, resetReadDelayMs: 10 },
+  );
+
+  controller.refreshUsage("initial");
+  assert.equal(client.telemetry, 1);
+  const now = Date.now();
+  client.emit("rate-limits", {
+    accountKey: "account",
+    observedAt: now,
+    rateLimits: [
+      { id: "codex:primary", label: "Codex · 5h", usedPercent: 10, remainingPercent: 90, resetsAt: now + 30, windowMinutes: 300 },
+      { id: "codex:secondary", label: "Codex · weekly", usedPercent: 10, remainingPercent: 90, resetsAt: now + 7 * 86_400_000, windowMinutes: 10_080 },
+    ],
+  });
+  await wait(80);
+  assert.deepEqual(client.refreshes, ["poll"]);
+  controller.dispose();
+});
+
 test("reports app server transport failures once on the instruction status stream", () => {
   class FakeClient extends EventEmitter {
     startRateLimitTelemetry(): void {}

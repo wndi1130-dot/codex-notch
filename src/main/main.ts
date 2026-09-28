@@ -879,6 +879,7 @@ if (!singleInstance) {
     agentSnapshots.set("claude", claudeService.snapshot());
     codexService.start();
     claudeService.start();
+    instructionController.startUsageTelemetry();
     // Quiet by design: it downloads in the background and installs on quit.
     updater = startUpdater(app.isPackaged, (message) => console.info("Codex Notch update", message));
     startWindowGuard();
