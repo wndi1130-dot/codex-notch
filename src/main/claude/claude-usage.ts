@@ -136,11 +136,28 @@ function compareVersionsDescending(left: string, right: string): number {
 
 // The desktop app keeps its current build under Roaming; Claude-3p is where older
 // installs put it and may still hold a stale version.
+//
+// The Store (MSIX) desktop app writes that Roaming folder into its own package
+// cache, and only processes inside the package see it at the Roaming path. The
+// notch started from the Startup folder after a reboot runs outside, so it read
+// the real folder instead: no desktop build there, only the stale Claude-3p one,
+// and the gauge stayed blank until the notch was relaunched from inside.
 function nativeClaudeRoots(home: string): string[] {
-  return [
+  const roots = [
     path.join(home, "AppData", "Roaming", "Claude", "claude-code"),
     path.join(home, "AppData", "Local", "Claude-3p", "claude-code"),
   ];
+  const packages = path.join(home, "AppData", "Local", "Packages");
+  try {
+    for (const entry of readdirSync(packages)) {
+      if (entry.startsWith("Claude_")) {
+        roots.push(path.join(packages, entry, "LocalCache", "Roaming", "Claude", "claude-code"));
+      }
+    }
+  } catch {
+    // No Store install on this machine.
+  }
+  return roots;
 }
 
 export function resolveClaudeCommand(home = os.homedir()): string {
@@ -161,6 +178,22 @@ export function resolveClaudeCommand(home = os.homedir()): string {
   return builds[0]?.executable ?? path.join(home, "AppData", "Roaming", "npm", "claude.cmd");
 }
 
+// Credentials in the environment outrank the subscription login, and /usage only
+// shows plan limits for that login: with an API key the CLI prints a cost table,
+// and a setup token lacks the profile scope. A notch started by the desktop app
+// never had these, but one started at logon inherits the user's variables.
+const LOGIN_OVERRIDE_VARIABLES = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]);
+
+/** The probe's environment: everything except variables that bypass the subscription login. */
+export function usageProbeEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    // Windows treats variable names case-insensitively.
+    if (!LOGIN_OVERRIDE_VARIABLES.has(name.toUpperCase())) copy[name] = value;
+  }
+  return copy;
+}
+
 function runCli(command: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -170,6 +203,7 @@ function runCli(command: string, args: string[]): Promise<string> {
         timeout: USAGE_TIMEOUT_MS,
         windowsHide: true,
         maxBuffer: 1024 * 1024,
+        env: usageProbeEnv(),
         // A `.cmd` shim only runs through a shell. Command and arguments are
         // fixed constants here, so nothing user-supplied reaches the shell.
         shell: command.toLowerCase().endsWith(".cmd"),

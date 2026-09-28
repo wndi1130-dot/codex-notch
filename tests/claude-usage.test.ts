@@ -9,6 +9,7 @@ import {
   parseUsagePanel,
   resolveClaudeCommand,
   selectClaudeRates,
+  usageProbeEnv,
 } from "../src/main/claude/claude-usage";
 
 // Captured verbatim from `claude -p "/usage" --no-session-persistence` on Windows.
@@ -165,6 +166,43 @@ test("prefers the desktop app's newer build over a stale Claude-3p one", () => {
       writeFileSync(path.join(directory, "claude.exe"), "");
     }
     assert.equal(resolveClaudeCommand(home), path.join(desktop, "2.1.281", "claude.exe"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the probe drops credentials that would outrank the subscription login", () => {
+  const env = usageProbeEnv({
+    ANTHROPIC_API_KEY: "a",
+    Anthropic_Auth_Token: "b",
+    CLAUDE_CODE_OAUTH_TOKEN: "c",
+    ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+    CLAUDE_CODE_ENTRYPOINT: "desktop",
+    PATH: "p",
+  });
+  assert.deepEqual(env, {
+    ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+    CLAUDE_CODE_ENTRYPOINT: "desktop",
+    PATH: "p",
+  });
+});
+
+test("finds the Store app's build in its package cache when Roaming shows nothing", () => {
+  // A notch started from the Startup folder runs outside the MSIX package, so
+  // the desktop build is only reachable through the package's own cache.
+  if (process.platform !== "win32") return;
+  const home = mkdtempSync(path.join(os.tmpdir(), "codex-notch-claude-"));
+  try {
+    const stale = path.join(home, "AppData", "Local", "Claude-3p", "claude-code", "2.1.219");
+    const packaged = path.join(
+      home, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude", "claude-code",
+    );
+    for (const directory of [stale, path.join(packaged, "2.1.284")]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, "claude.exe"), "");
+    }
+    mkdirSync(path.join(home, "AppData", "Local", "Packages", "Microsoft.Other_123"), { recursive: true });
+    assert.equal(resolveClaudeCommand(home), path.join(packaged, "2.1.284", "claude.exe"));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
