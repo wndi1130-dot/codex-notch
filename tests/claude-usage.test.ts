@@ -153,3 +153,19 @@ test("picks the newest native build by version number, not by string order", () 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("prefers the desktop app's newer build over a stale Claude-3p one", () => {
+  if (process.platform !== "win32") return;
+  const home = mkdtempSync(path.join(os.tmpdir(), "codex-notch-claude-"));
+  try {
+    const stale = path.join(home, "AppData", "Local", "Claude-3p", "claude-code", "2.1.219");
+    const desktop = path.join(home, "AppData", "Roaming", "Claude", "claude-code");
+    for (const directory of [stale, path.join(desktop, "2.1.280"), path.join(desktop, "2.1.281")]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, "claude.exe"), "");
+    }
+    assert.equal(resolveClaudeCommand(home), path.join(desktop, "2.1.281", "claude.exe"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

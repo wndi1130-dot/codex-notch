@@ -131,20 +131,31 @@ function compareVersionsDescending(left: string, right: string): number {
   return right.localeCompare(left);
 }
 
+// The desktop app keeps its current build under Roaming; Claude-3p is where older
+// installs put it and may still hold a stale version.
+function nativeClaudeRoots(home: string): string[] {
+  return [
+    path.join(home, "AppData", "Roaming", "Claude", "claude-code"),
+    path.join(home, "AppData", "Local", "Claude-3p", "claude-code"),
+  ];
+}
+
 export function resolveClaudeCommand(home = os.homedir()): string {
   if (process.platform !== "win32") return "claude";
 
-  const nativeRoot = path.join(home, "AppData", "Local", "Claude-3p", "claude-code");
-  try {
-    const versions = readdirSync(nativeRoot).sort(compareVersionsDescending);
-    for (const version of versions) {
-      const candidate = path.join(nativeRoot, version, "claude.exe");
-      if (existsSync(candidate)) return candidate;
+  const builds: Array<{ version: string; executable: string }> = [];
+  for (const root of nativeClaudeRoots(home)) {
+    try {
+      for (const version of readdirSync(root)) {
+        const executable = path.join(root, version, "claude.exe");
+        if (existsSync(executable)) builds.push({ version, executable });
+      }
+    } catch {
+      // This root is not installed; the other one or the npm shim still may be.
     }
-  } catch {
-    // No native build installed; fall through to the npm shim.
   }
-  return path.join(home, "AppData", "Roaming", "npm", "claude.cmd");
+  builds.sort((left, right) => compareVersionsDescending(left.version, right.version));
+  return builds[0]?.executable ?? path.join(home, "AppData", "Roaming", "npm", "claude.cmd");
 }
 
 function runCli(command: string, args: string[]): Promise<string> {
