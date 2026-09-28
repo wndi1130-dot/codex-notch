@@ -67,7 +67,12 @@ const EXPANDED_SIZE = { width: 790, height: 470 };
 const FOLDED_SIZE = { width: 56, height: 38 };
 const FOLDED_VISIBLE_HEIGHT = 14;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TOPMOST_LEVEL = "floating";
+// Not "floating": on Windows Electron parks the macOS dock-level names
+// right behind the taskbar. Whenever a full-screen or maximised app took the
+// taskbar out of the topmost band, the notch was dragged out with it and every
+// 5s guard pass re-parked it there, so it stayed buried (09-28, WS_EX_TOPMOST
+// off for minutes). "screen-saver" is a plain HWND_TOPMOST on Windows.
+const TOPMOST_LEVEL = "screen-saver";
 // Event handlers (hide, closed, display-*, powerMonitor) drive immediate
 // recovery, so the periodic guard only has to act as a slow safety net.
 const WINDOW_GUARD_INTERVAL_MS = 5_000;

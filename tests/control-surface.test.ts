@@ -27,7 +27,9 @@ test("pins the notch at top center without a draggable window region", async () 
 
   assert.match(main, /movable:\s*false/);
   assert.match(main, /setMovable\(false\)/);
-  assert.match(main, /TOPMOST_LEVEL = "floating"/);
+  // "floating" parks the window behind the taskbar on Windows and lost the
+  // topmost band whenever the taskbar did.
+  assert.match(main, /TOPMOST_LEVEL = "screen-saver"/);
   assert.match(main, /setBounds\(nextBounds, false\)/);
   assert.doesNotMatch(main, /window\.on\("blur"[\s\S]{0,120}moveTop/);
   assert.match(main, /display\.bounds\.x \+ \(display\.bounds\.width - size\.width\) \/ 2/);
