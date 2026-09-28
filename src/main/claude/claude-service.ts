@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { ClaudeUsageReader, selectClaudeRates } from "./claude-usage";
 import path from "node:path";
 import type {
@@ -7,6 +8,7 @@ import type {
   NotchSnapshot,
   RateLimitView,
   SessionProgress,
+  UsageStatus,
 } from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
 import {
@@ -29,11 +31,11 @@ const SNAPSHOT_ARTIFACT_LIMIT = 20;
 // folded; the rebuild only has to keep pace with them.
 const OPEN_POLL_INTERVAL_MS = 2_000;
 const FOLDED_POLL_INTERVAL_MS = 5_000;
-// Each probe spawns a CLI process, so it runs on a slow cadence of its own.
-const USAGE_POLL_INTERVAL_MS = 5 * 60_000;
-// A folded notch shows no gauge, and each probe peaks near 450MB, so it only
-// needs to keep limit notices roughly current.
-const FOLDED_USAGE_POLL_INTERVAL_MS = 20 * 60_000;
+// Each probe spawns a CLI process that peaks near 450MB and runs 30s to 2min,
+// so it runs rarely: the weekly figure the gauge shows barely moves in 20 min.
+const USAGE_POLL_INTERVAL_MS = 20 * 60_000;
+// Folded, the gauge is out of sight; limit notices only need rough currency.
+const FOLDED_USAGE_POLL_INTERVAL_MS = 60 * 60_000;
 const MAX_RATE_HISTORY_IDS = 12;
 const USAGE_WINDOW_MS = 24 * 60 * 60_000;
 const USAGE_SLICE_LIMIT = 6;
@@ -102,6 +104,56 @@ export function claudeUsageEntries(sessions: SessionProgress[], now: number): Us
   return entries;
 }
 
+export interface CachedClaudeUsage {
+  observedAt: number;
+  rateLimits: RateLimitView[];
+}
+
+export interface ClaudeUsageCacheStore {
+  load(): CachedClaudeUsage | null;
+  save(value: CachedClaudeUsage): void;
+}
+
+/**
+ * The last good probe, so a restart shows a dimmed figure at once instead of a
+ * blank gauge for the minute or two the first probe takes.
+ */
+export function claudeUsageCacheFile(
+  filePath = path.join(
+    process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"),
+    "codex-notch",
+    "claude-usage.json",
+  ),
+): ClaudeUsageCacheStore {
+  return {
+    load() {
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<CachedClaudeUsage>;
+        if (typeof parsed.observedAt !== "number" || !Array.isArray(parsed.rateLimits)) return null;
+        return { observedAt: parsed.observedAt, rateLimits: parsed.rateLimits };
+      } catch {
+        return null;
+      }
+    },
+    save(value) {
+      try {
+        mkdirSync(path.dirname(filePath), { recursive: true });
+        const temporary = `${filePath}.${process.pid}.tmp`;
+        writeFileSync(temporary, JSON.stringify(value), "utf8");
+        renameSync(temporary, filePath);
+      } catch {
+        // A cache that cannot be written only costs the next restart its head start.
+      }
+    },
+  };
+}
+
+const NO_USAGE_CACHE: ClaudeUsageCacheStore = { load: () => null, save: () => {} };
+
+function currentRates(rates: RateLimitView[], now: number): RateLimitView[] {
+  return rates.filter((rate) => rate.resetsAt === null || rate.resetsAt > now);
+}
+
 function snapshotSignature(snapshot: NotchSnapshot): string {
   return JSON.stringify({ ...snapshot, elapsedMs: 0, updatedAt: 0 });
 }
@@ -124,6 +176,8 @@ export class ClaudeService extends EventEmitter {
   readonly #storePollIntervalMs: number;
   readonly #foldedStorePollIntervalMs: number;
   readonly #rateHistory = new Map<string, RateObservation[]>();
+  readonly #usageCache: ClaudeUsageCacheStore;
+  #usageStatus: UsageStatus = { state: "checking", reason: null };
 
   constructor(
     store = new ClaudeSessionStore(),
@@ -133,11 +187,19 @@ export class ClaudeService extends EventEmitter {
       foldedUsagePollIntervalMs?: number;
       storePollIntervalMs?: number;
       foldedStorePollIntervalMs?: number;
+      usageCache?: ClaudeUsageCacheStore;
     } = {},
   ) {
     super();
     this.#usage = usage;
     this.#store = store;
+    this.#usageCache = options.usageCache ?? NO_USAGE_CACHE;
+    const cached = this.#usageCache.load();
+    const cachedRates = cached ? currentRates(cached.rateLimits, Date.now()) : [];
+    if (cachedRates.length) {
+      this.#rateLimits = cachedRates;
+      this.#usageStatus = { state: "cached", reason: null };
+    }
     this.#usagePollIntervalMs = options.usagePollIntervalMs ?? USAGE_POLL_INTERVAL_MS;
     this.#foldedUsagePollIntervalMs =
       options.foldedUsagePollIntervalMs ?? FOLDED_USAGE_POLL_INTERVAL_MS;
@@ -145,6 +207,8 @@ export class ClaudeService extends EventEmitter {
     this.#foldedStorePollIntervalMs = options.foldedStorePollIntervalMs ?? FOLDED_POLL_INTERVAL_MS;
     this.#present = existsSync(this.#store.projectsRoot);
     this.#store.on("change", () => this.#rebuild());
+    // The very first state the window receives should already carry the figure.
+    if (cachedRates.length) this.#rebuild();
   }
 
   /**
@@ -161,9 +225,19 @@ export class ClaudeService extends EventEmitter {
         generation !== this.#usageGeneration ||
         this.#store.liveRegistryCount === 0
       ) return;
-      if (!rates.length) return;
+      if (!rates.length) {
+        // Timed out, logged out or unparsable: keep the last figure, dimmed.
+        this.#usageStatus = this.#rateLimits.length
+          ? { state: "cached", reason: "Claude 사용량 조회가 끝나지 않았습니다" }
+          : { state: "unavailable", reason: "Claude 사용량을 읽지 못했습니다" };
+        this.#rebuild();
+        return;
+      }
+      const observedAt = Date.now();
       this.#rateLimits = rates;
-      this.#recordRateHistory(rates, Date.now());
+      this.#usageStatus = { state: "live", reason: null };
+      this.#recordRateHistory(rates, observedAt);
+      this.#usageCache.save({ observedAt, rateLimits: rates });
       this.#rebuild();
     });
   }
@@ -287,6 +361,11 @@ export class ClaudeService extends EventEmitter {
     // Attribution spans every live session, not just the visible ones: a quota is
     // spent by all of them together.
     const usage = attributeUsage(claudeUsageEntries(parsed, now), USAGE_SLICE_LIMIT);
+    // A cached week that has since reset is no figure at all; wait for the probe.
+    const rates = currentRates(this.#rateLimits, now);
+    const usageStatus: UsageStatus = !rates.length && this.#usageStatus.state === "cached"
+      ? { state: "checking", reason: null }
+      : { ...this.#usageStatus };
 
     const next: NotchSnapshot = primary
       ? {
@@ -301,10 +380,8 @@ export class ClaudeService extends EventEmitter {
           attention: primary.attention,
           sessions,
           artifacts,
-          rateLimits: this.#withExhaustion(
-            selectClaudeRates(this.#rateLimits, primary.model),
-            now,
-          ),
+          rateLimits: this.#withExhaustion(selectClaudeRates(rates, primary.model), now),
+          usageStatus,
           usage,
           updatedAt: now,
         }
@@ -313,7 +390,8 @@ export class ClaudeService extends EventEmitter {
           present: this.#present,
           connected: parsed.length > 0,
           artifacts,
-          rateLimits: this.#withExhaustion(this.#rateLimits, now),
+          rateLimits: this.#withExhaustion(rates, now),
+          usageStatus,
           usage,
           updatedAt: now,
         };

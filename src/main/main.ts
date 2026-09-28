@@ -23,7 +23,7 @@ import type {
 } from "../shared/contracts";
 import { InstructionController } from "./codex/instruction-controller";
 import { CodexService } from "./codex/codex-service";
-import { ClaudeService } from "./claude/claude-service";
+import { ClaudeService, claudeUsageCacheFile } from "./claude/claude-service";
 import {
   claudeHome,
   clear as clearClaudeInstruction,
@@ -105,7 +105,7 @@ let markerHeartbeat: NodeJS.Timeout | null = null;
 let claudeQueueWatch: NodeJS.Timeout | null = null;
 let quietTimer: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
-const claudeService = new ClaudeService();
+const claudeService = new ClaudeService(undefined, undefined, { usageCache: claudeUsageCacheFile() });
 const instructionController = new InstructionController(codexService);
 // One slot per agent. Codex fills its own; the Claude service takes the other.
 const agentSnapshots = new Map<AgentVendor, NotchSnapshot>();

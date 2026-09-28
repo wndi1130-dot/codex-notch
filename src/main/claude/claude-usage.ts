@@ -10,7 +10,10 @@ import type { RateLimitView } from "../../shared/contracts";
 // `codex app-server` for `account/rateLimits/read`. The CLI owns the token, the
 // refresh, and the endpoint; the notch only parses what it prints.
 
-const USAGE_TIMEOUT_MS = 45_000;
+// The limits arrive within ~10s, but `/usage` prints nothing until its local
+// "what's contributing" scan over recent transcripts ends, which took 24s to
+// over 2 minutes on 09-28. A 45s cap killed every probe and left the gauge blank.
+const USAGE_TIMEOUT_MS = 150_000;
 const SESSION_WINDOW_MINUTES = 5 * 60;
 const WEEK_WINDOW_MINUTES = 7 * 24 * 60;
 

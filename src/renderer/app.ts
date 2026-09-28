@@ -1454,7 +1454,7 @@ function render(): void {
   const remaining = rate?.remainingPercent ?? 0;
   const hasGauge = Boolean(rate);
   // "Not known yet" and "cannot be known" must not look alike, and neither may
-  // look like an almost empty limit. Claude snapshots carry no status.
+  // look like an almost empty limit. Both vendors now carry a status.
   const usageStatus = snapshot.usageStatus ?? null;
   const usageState = usageStatus?.state ?? (hasGauge ? "live" : "checking");
   const exhausted = hasGauge && (rate?.reached === true || remaining <= 0);
