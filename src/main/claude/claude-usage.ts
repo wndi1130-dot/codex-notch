@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { RateLimitView } from "../../shared/contracts";
@@ -116,6 +116,38 @@ export function selectClaudeRates(rates: RateLimitView[], model: string | null):
 export interface ClaudeUsageReaderOptions {
   command?: string;
   run?: (command: string, args: string[]) => Promise<string>;
+  /** One line per probe, so a blank gauge can be explained after the fact. */
+  log?: (line: string) => void;
+}
+
+const USAGE_LOG_MAX_BYTES = 256 * 1024;
+
+/** Appends timestamped lines to `%LOCALAPPDATA%\codex-notch\claude-usage.log`, starting over past 256KB. */
+export function claudeUsageLogFile(
+  filePath = path.join(
+    process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"),
+    "codex-notch",
+    "claude-usage.log",
+  ),
+): (line: string) => void {
+  return (line) => {
+    try {
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      const entry = `${new Date().toISOString()} ${line}\n`;
+      let size = 0;
+      try { size = statSync(filePath).size; } catch {}
+      if (size > USAGE_LOG_MAX_BYTES) writeFileSync(filePath, entry, "utf8");
+      else appendFileSync(filePath, entry, "utf8");
+    } catch {
+      // A log that cannot be written must never break the probe.
+    }
+  };
+}
+
+function describeProbeError(error: unknown): string {
+  const failure = error as { killed?: boolean; signal?: string | null; code?: unknown };
+  if (failure?.killed || failure?.signal) return `timeout signal=${failure.signal ?? "?"}`;
+  return `error ${String(failure?.code ?? (error instanceof Error ? error.message : error))}`;
 }
 
 /**
@@ -221,11 +253,13 @@ function runCli(command: string, args: string[]): Promise<string> {
 export class ClaudeUsageReader {
   readonly #command: string;
   readonly #run: (command: string, args: string[]) => Promise<string>;
+  readonly #log: (line: string) => void;
   #inFlight: Promise<RateLimitView[]> | null = null;
 
   constructor(options: ClaudeUsageReaderOptions = {}) {
     this.#command = options.command ?? resolveClaudeCommand();
     this.#run = options.run ?? runCli;
+    this.#log = options.log ?? (() => {});
   }
 
   /** Never runs two probes at once — each one spawns a CLI process. */
@@ -238,6 +272,9 @@ export class ClaudeUsageReader {
   }
 
   async #probe(now: number): Promise<RateLimitView[]> {
+    const startedAt = Date.now();
+    const done = (outcome: string) =>
+      this.#log(`probe ${Date.now() - startedAt}ms ${outcome} cmd=${this.#command}`);
     try {
       const output = await this.#run(this.#command, [
         "-p",
@@ -251,10 +288,13 @@ export class ClaudeUsageReader {
         "--output-format",
         "text",
       ]);
-      return parseUsagePanel(output, now);
-    } catch {
+      const rates = parseUsagePanel(output, now);
+      done(rates.length ? `ok n=${rates.length}` : `empty-parse stdout=${Buffer.byteLength(output)}`);
+      return rates;
+    } catch (error) {
       // A missing CLI or a login prompt is not an error worth surfacing; the
       // gauge simply stays empty until the next probe.
+      done(describeProbeError(error));
       return [];
     }
   }

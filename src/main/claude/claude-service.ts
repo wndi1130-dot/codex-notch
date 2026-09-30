@@ -36,6 +36,8 @@ const FOLDED_POLL_INTERVAL_MS = 5_000;
 const USAGE_POLL_INTERVAL_MS = 20 * 60_000;
 // Folded, the gauge is out of sight; limit notices only need rough currency.
 const FOLDED_USAGE_POLL_INTERVAL_MS = 60 * 60_000;
+// A failed probe otherwise leaves the gauge blank for a whole interval.
+const USAGE_RETRY_MS = 3 * 60_000;
 const MAX_RATE_HISTORY_IDS = 12;
 const USAGE_WINDOW_MS = 24 * 60 * 60_000;
 const USAGE_SLICE_LIMIT = 6;
@@ -178,6 +180,9 @@ export class ClaudeService extends EventEmitter {
   readonly #rateHistory = new Map<string, RateObservation[]>();
   readonly #usageCache: ClaudeUsageCacheStore;
   #usageStatus: UsageStatus = { state: "checking", reason: null };
+  readonly #usageRetryMs: number;
+  #usageRetry: NodeJS.Timeout | null = null;
+  readonly #usageLog: (line: string) => void;
 
   constructor(
     store = new ClaudeSessionStore(),
@@ -188,12 +193,16 @@ export class ClaudeService extends EventEmitter {
       storePollIntervalMs?: number;
       foldedStorePollIntervalMs?: number;
       usageCache?: ClaudeUsageCacheStore;
+      usageRetryMs?: number;
+      usageLog?: (line: string) => void;
     } = {},
   ) {
     super();
     this.#usage = usage;
     this.#store = store;
     this.#usageCache = options.usageCache ?? NO_USAGE_CACHE;
+    this.#usageRetryMs = options.usageRetryMs ?? USAGE_RETRY_MS;
+    this.#usageLog = options.usageLog ?? (() => {});
     const cached = this.#usageCache.load();
     const cachedRates = cached ? currentRates(cached.rateLimits, Date.now()) : [];
     if (cachedRates.length) {
@@ -215,17 +224,20 @@ export class ClaudeService extends EventEmitter {
    * Spawning the CLI is expensive. Never do it unless the registry's latest completed
    * poll proves at least one Claude Code session is alive.
    */
-  #refreshUsage(): void {
+  #refreshUsage(isRetry = false): void {
     if (!this.#running || this.#store.liveRegistryCount === 0) return;
     this.#lastUsageProbeAt = Date.now();
     const generation = this.#usageGeneration;
     void this.#usage.read().then((rates) => {
-      if (
-        !this.#running ||
-        generation !== this.#usageGeneration ||
-        this.#store.liveRegistryCount === 0
-      ) return;
+      if (!this.#running || generation !== this.#usageGeneration || this.#store.liveRegistryCount === 0) {
+        this.#usageLog(
+          `discarded n=${rates.length} running=${this.#running} generation=${generation}/${this.#usageGeneration} live=${this.#store.liveRegistryCount}`,
+        );
+        return;
+      }
       if (!rates.length) {
+        // One retry per failure, never a chain: a second miss waits for the interval.
+        if (!isRetry) this.#scheduleUsageRetry(generation);
         // Timed out, logged out or unparsable: keep the last figure, dimmed.
         this.#usageStatus = this.#rateLimits.length
           ? { state: "cached", reason: "Claude 사용량 조회가 끝나지 않았습니다" }
@@ -242,11 +254,26 @@ export class ClaudeService extends EventEmitter {
     });
   }
 
+  #scheduleUsageRetry(generation: number): void {
+    if (this.#usageRetry) return;
+    this.#usageRetry = setTimeout(() => {
+      this.#usageRetry = null;
+      if (generation === this.#usageGeneration) this.#refreshUsage(true);
+    }, this.#usageRetryMs);
+    this.#usageRetry.unref?.();
+  }
+
+  #clearUsageRetry(): void {
+    if (this.#usageRetry) clearTimeout(this.#usageRetry);
+    this.#usageRetry = null;
+  }
+
   /** Starts/stops quota probing as Claude Code itself appears/disappears. */
   #reconcileUsageProbe(): void {
     if (!this.#running || this.#store.liveRegistryCount === 0) {
       if (this.#usageTimer) clearInterval(this.#usageTimer);
       this.#usageTimer = null;
+      this.#clearUsageRetry();
       // Any already-running probe belongs to the old liveness generation. Its CLI may
       // finish normally, but its result can no longer repaint the Notch.
       this.#usageGeneration += 1;
@@ -330,6 +357,7 @@ export class ClaudeService extends EventEmitter {
     this.#store.stop();
     if (this.#usageTimer) clearInterval(this.#usageTimer);
     this.#usageTimer = null;
+    this.#clearUsageRetry();
     if (this.#ticker) clearInterval(this.#ticker);
     this.#ticker = null;
   }

@@ -174,3 +174,30 @@ test("saves a good probe and keeps it, dimmed, when a later probe comes back emp
     await rm(f.root, { recursive: true, force: true });
   }
 });
+
+test("retries once soon after an empty probe instead of waiting a whole interval", async () => {
+  const f = await fixture();
+  let calls = 0;
+  const lines: string[] = [];
+  try {
+    await registry(f.sessions, 4_343);
+    const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: () => true });
+    const usage = new ClaudeUsageReader({ command: "claude", run: async () => { calls += 1; return ""; }, log: (line) => lines.push(line) });
+    const service = new ClaudeService(store, usage, {
+      usagePollIntervalMs: 60_000,
+      storePollIntervalMs: 10,
+      usageRetryMs: 40,
+    });
+    running.push(service);
+    service.start();
+    for (let i = 0; i < 100 && calls < 2; i += 1) await wait(20);
+    assert.equal(calls, 2);
+    // The retry that also fails does not chain another one.
+    await wait(150);
+    service.stop();
+    assert.equal(calls, 2);
+    assert.match(lines[0] ?? "", /^probe \d+ms empty-parse stdout=0 cmd=claude$/u);
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
