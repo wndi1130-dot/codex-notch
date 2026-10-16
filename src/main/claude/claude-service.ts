@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { ClaudeUsageReader, selectClaudeRates } from "./claude-usage";
+import { claudeAccountReader, type ClaudeAccountReader } from "./claude-account";
 import path from "node:path";
 import type {
   ArtifactView,
@@ -39,6 +40,10 @@ const FOLDED_USAGE_POLL_INTERVAL_MS = 60 * 60_000;
 // A failed probe otherwise leaves the gauge blank for a whole interval.
 const USAGE_RETRY_MS = 3 * 60_000;
 const MAX_RATE_HISTORY_IDS = 12;
+// The `oauthAccount` block is only stat'ed until its stamp moves, so asking every
+// fifth store poll (10s open, 25s folded) costs nothing and notices a switch while
+// the user is still looking at the notch.
+const ACCOUNT_CHECK_TICKS = 5;
 const USAGE_WINDOW_MS = 24 * 60 * 60_000;
 const USAGE_SLICE_LIMIT = 6;
 /** The thread's own spend, as opposed to what it handed to a subagent. */
@@ -107,6 +112,8 @@ export function claudeUsageEntries(sessions: SessionProgress[], now: number): Us
 }
 
 export interface CachedClaudeUsage {
+  /** SHA-256 of the account these numbers were read for. */
+  accountKey: string;
   observedAt: number;
   rateLimits: RateLimitView[];
 }
@@ -115,6 +122,11 @@ export interface ClaudeUsageCacheStore {
   load(): CachedClaudeUsage | null;
   save(value: CachedClaudeUsage): void;
 }
+
+// Version 1 carried no account — nothing distinguished one login's weekly figure
+// from the next one's, which is exactly how a switched account kept showing the
+// previous number. It is ignored rather than migrated.
+const CLAUDE_CACHE_VERSION = 2;
 
 /**
  * The last good probe, so a restart shows a dimmed figure at once instead of a
@@ -130,18 +142,27 @@ export function claudeUsageCacheFile(
   return {
     load() {
       try {
-        const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<CachedClaudeUsage>;
+        const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<CachedClaudeUsage> & {
+          version?: unknown;
+        };
+        if (parsed.version !== CLAUDE_CACHE_VERSION) return null;
+        if (typeof parsed.accountKey !== "string" || !parsed.accountKey) return null;
         if (typeof parsed.observedAt !== "number" || !Array.isArray(parsed.rateLimits)) return null;
-        return { observedAt: parsed.observedAt, rateLimits: parsed.rateLimits };
+        return {
+          accountKey: parsed.accountKey,
+          observedAt: parsed.observedAt,
+          rateLimits: parsed.rateLimits,
+        };
       } catch {
         return null;
       }
     },
     save(value) {
+      if (!value.accountKey) return;
       try {
         mkdirSync(path.dirname(filePath), { recursive: true });
         const temporary = `${filePath}.${process.pid}.tmp`;
-        writeFileSync(temporary, JSON.stringify(value), "utf8");
+        writeFileSync(temporary, JSON.stringify({ version: CLAUDE_CACHE_VERSION, ...value }), "utf8");
         renameSync(temporary, filePath);
       } catch {
         // A cache that cannot be written only costs the next restart its head start.
@@ -154,6 +175,16 @@ const NO_USAGE_CACHE: ClaudeUsageCacheStore = { load: () => null, save: () => {}
 
 function currentRates(rates: RateLimitView[], now: number): RateLimitView[] {
   return rates.filter((rate) => rate.resetsAt === null || rate.resetsAt > now);
+}
+
+/**
+ * The log is a diagnostic the user reads, not a place to write an account id: only
+ * a short prefix of the hash is enough to tell two logins apart in a timeline.
+ */
+function describeAccount(key: string | null | undefined): string {
+  if (key === undefined) return "unknown";
+  if (key === null) return "none";
+  return key.slice(0, 8);
 }
 
 function snapshotSignature(snapshot: NotchSnapshot): string {
@@ -183,6 +214,11 @@ export class ClaudeService extends EventEmitter {
   readonly #usageRetryMs: number;
   #usageRetry: NodeJS.Timeout | null = null;
   readonly #usageLog: (line: string) => void;
+  // Whose quota the numbers belong to. `undefined` until the config first names
+  // an account; a cached value is only shown once it matches this.
+  #accountKey: string | null | undefined = undefined;
+  readonly #readAccount: ClaudeAccountReader;
+  #accountTick = 0;
 
   constructor(
     store = new ClaudeSessionStore(),
@@ -195,6 +231,7 @@ export class ClaudeService extends EventEmitter {
       usageCache?: ClaudeUsageCacheStore;
       usageRetryMs?: number;
       usageLog?: (line: string) => void;
+      readAccount?: ClaudeAccountReader;
     } = {},
   ) {
     super();
@@ -203,8 +240,15 @@ export class ClaudeService extends EventEmitter {
     this.#usageCache = options.usageCache ?? NO_USAGE_CACHE;
     this.#usageRetryMs = options.usageRetryMs ?? USAGE_RETRY_MS;
     this.#usageLog = options.usageLog ?? (() => {});
+    this.#readAccount = options.readAccount ?? claudeAccountReader();
+    // The account is settled before the cache is read: a file written by a
+    // different login must never be the first thing the gauge shows.
+    this.#accountKey = this.#readAccount();
     const cached = this.#usageCache.load();
-    const cachedRates = cached ? currentRates(cached.rateLimits, Date.now()) : [];
+    // Parsed from disk, but only shown when it names this login.
+    const cachedRates = cached && cached.accountKey === this.#accountKey
+      ? currentRates(cached.rateLimits, Date.now())
+      : [];
     if (cachedRates.length) {
       this.#rateLimits = cachedRates;
       this.#usageStatus = { state: "cached", reason: null };
@@ -228,7 +272,8 @@ export class ClaudeService extends EventEmitter {
     if (!this.#running || this.#store.liveRegistryCount === 0) return;
     this.#lastUsageProbeAt = Date.now();
     const generation = this.#usageGeneration;
-    void this.#usage.read().then((rates) => {
+    const accountKey = this.#accountKey;
+    void this.#usage.read(Date.now(), accountKey).then((rates) => {
       if (!this.#running || generation !== this.#usageGeneration || this.#store.liveRegistryCount === 0) {
         this.#usageLog(
           `discarded n=${rates.length} running=${this.#running} generation=${generation}/${this.#usageGeneration} live=${this.#store.liveRegistryCount}`,
@@ -245,13 +290,62 @@ export class ClaudeService extends EventEmitter {
         this.#rebuild();
         return;
       }
+      // The panel printed numbers, but the login may have changed while the CLI
+      // was starting. Filing them under the previous account is exactly how a
+      // switched login kept showing the old figure, so the switch wins: the
+      // numbers are dropped and the next probe reads the account that is live now.
+      this.#syncAccount();
+      if (this.#accountKey !== accountKey) {
+        this.#usageLog(
+          `dropped n=${rates.length} account changed mid-probe ${describeAccount(accountKey)}->${describeAccount(this.#accountKey)}`,
+        );
+        this.#scheduleImmediateRefresh();
+        this.#rebuild();
+        return;
+      }
       const observedAt = Date.now();
       this.#rateLimits = rates;
       this.#usageStatus = { state: "live", reason: null };
       this.#recordRateHistory(rates, observedAt);
-      this.#usageCache.save({ observedAt, rateLimits: rates });
+      this.#usageCache.save({ accountKey: this.#accountKey ?? "", observedAt, rateLimits: rates });
       this.#rebuild();
     });
+  }
+
+  /**
+   * Points the service at the login the CLI currently has. Returns true when the
+   * account moved, in which case everything learned about the previous one — the
+   * live figure, the disk cache, and the burn-rate history — is discarded rather
+   * than carried across.
+   */
+  #syncAccount(): boolean {
+    const next = this.#readAccount();
+    // A null answer is never treated as a switch: the config file is briefly
+    // unreadable while the CLI rewrites it, and a logout shows up as a probe that
+    // returns no numbers, not as a different account.
+    if (!next) return false;
+    if (this.#accountKey === undefined) {
+      this.#accountKey = next;
+      return false;
+    }
+    if (this.#accountKey === next) return false;
+    const previous = this.#accountKey;
+    this.#accountKey = next;
+    this.#rateLimits = [];
+    this.#rateHistory.clear();
+    // The status is not "cached": there is no figure for this login yet.
+    this.#usageStatus = { state: "checking", reason: null };
+    this.#usageLog(`account changed ${describeAccount(previous)}->${describeAccount(next)}`);
+    return true;
+  }
+
+  /** A read is needed now: the account moved, so the old figure is gone. */
+  #scheduleImmediateRefresh(): void {
+    this.#clearUsageRetry();
+    if (!this.#running || this.#store.liveRegistryCount === 0) return;
+    this.#usageGeneration += 1;
+    this.#refreshUsage(true);
+    this.#scheduleUsageProbe();
   }
 
   #scheduleUsageRetry(generation: number): void {
@@ -347,7 +441,15 @@ export class ClaudeService extends EventEmitter {
 
   #startTicker(): void {
     if (this.#ticker) clearInterval(this.#ticker);
-    this.#ticker = setInterval(() => this.#rebuild(), this.#storePollMs());
+    this.#ticker = setInterval(() => {
+      // The account is checked on its own cadence: a switch has to clear the
+      // previous login's figure even when no probe is due for another 20 minutes.
+      this.#accountTick += 1;
+      if (this.#accountTick % ACCOUNT_CHECK_TICKS === 0) {
+        if (this.#syncAccount()) this.#scheduleImmediateRefresh();
+      }
+      this.#rebuild();
+    }, this.#storePollMs());
     this.#ticker.unref?.();
   }
 

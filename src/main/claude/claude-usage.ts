@@ -255,6 +255,10 @@ export class ClaudeUsageReader {
   readonly #run: (command: string, args: string[]) => Promise<string>;
   readonly #log: (line: string) => void;
   #inFlight: Promise<RateLimitView[]> | null = null;
+  // Whose login the running probe started under. `/usage` prints no account, so
+  // the panel is only ever an answer for the account that was current when the
+  // process was spawned.
+  #inFlightAccount: string | null | undefined = undefined;
 
   constructor(options: ClaudeUsageReaderOptions = {}) {
     this.#command = options.command ?? resolveClaudeCommand();
@@ -262,11 +266,26 @@ export class ClaudeUsageReader {
     this.#log = options.log ?? (() => {});
   }
 
-  /** Never runs two probes at once — each one spawns a CLI process. */
-  async read(now = Date.now()): Promise<RateLimitView[]> {
-    if (this.#inFlight) return this.#inFlight;
+  /**
+   * Never runs two probes at once — each one spawns a CLI process.
+   *
+   * `accountKey` is the login the caller is asking about. A probe that is already
+   * running belongs to the account it started under, so a different login must not
+   * join it: the panel it prints is the old account's quota and filing it under the
+   * new one is exactly the stale number this feature exists to prevent. That caller
+   * waits for the probe to finish and then gets one of its own, which keeps the
+   * single-process rule intact.
+   */
+  async read(now = Date.now(), accountKey?: string | null): Promise<RateLimitView[]> {
+    if (this.#inFlight) {
+      if (this.#inFlightAccount === accountKey) return this.#inFlight;
+      // A failed probe still has to clear the slot before the retry starts.
+      return this.#inFlight.catch(() => []).then(() => this.read(now, accountKey));
+    }
+    this.#inFlightAccount = accountKey;
     this.#inFlight = this.#probe(now).finally(() => {
       this.#inFlight = null;
+      this.#inFlightAccount = undefined;
     });
     return this.#inFlight;
   }

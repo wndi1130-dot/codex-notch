@@ -123,6 +123,7 @@ function weeklyPanel(usedPercent: number): string {
 test("shows the cached Claude figure, dimmed, before the first probe lands", async () => {
   const store = new ClaudeSessionStore({ home: os.tmpdir(), isProcessAlive: () => false });
   const cached: CachedClaudeUsage = {
+    accountKey: "account-a",
     observedAt: Date.now() - 60_000,
     rateLimits: [{
       id: "claude:weekly:all-models",
@@ -135,12 +136,138 @@ test("shows the cached Claude figure, dimmed, before the first probe lands", asy
   };
   const service = new ClaudeService(store, new ClaudeUsageReader({ run: async () => "" }), {
     usageCache: { load: () => cached, save: () => {} },
+    readAccount: () => "account-a",
   });
   running.push(service);
   service.start();
   await store.poll();
   assert.deepEqual(service.snapshot().rateLimits.map((rate) => rate.remainingPercent), [75]);
   assert.equal(service.snapshot().usageStatus?.state, "cached");
+});
+
+test("never shows a cache written for a different Claude login", async () => {
+  const store = new ClaudeSessionStore({ home: os.tmpdir(), isProcessAlive: () => false });
+  const cached: CachedClaudeUsage = {
+    accountKey: "account-previous",
+    observedAt: Date.now() - 60_000,
+    rateLimits: [{
+      id: "claude:weekly:all-models",
+      label: "Claude · all models",
+      usedPercent: 99,
+      remainingPercent: 1,
+      resetsAt: Date.now() + 86_400_000,
+      windowMinutes: 10_080,
+    }],
+  };
+  const service = new ClaudeService(store, new ClaudeUsageReader({ run: async () => "" }), {
+    usageCache: { load: () => cached, save: () => {} },
+    readAccount: () => "account-current",
+  });
+  running.push(service);
+  service.start();
+  await store.poll();
+  // The previous login's 1% must not read as this login's quota.
+  assert.deepEqual(service.snapshot().rateLimits, []);
+  assert.notEqual(service.snapshot().usageStatus?.state, "cached");
+});
+
+/** A reader whose answer changes when `key` does, standing in for a login switch. */
+function accountSwitch(key: { value: string }) {
+  return () => key.value;
+}
+
+/** A probe that never answers, so the gauge can only show what it already had. */
+const never = () => new Promise<string>(() => {});
+
+test("clears the previous login's figure the moment the account changes", async () => {
+  const f = await fixture();
+  const key = { value: "account-a" };
+  const lines: string[] = [];
+  let calls = 0;
+  try {
+    await registry(f.sessions, 4_555);
+    const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: () => true });
+    const usage = new ClaudeUsageReader({
+      command: "claude",
+      run: async () => {
+        calls += 1;
+        // Only the first login answers; the probe for the new one hangs, so
+        // anything still on screen afterwards can only be the old number.
+        return calls === 1 ? weeklyPanel(40) : never();
+      },
+    });
+    const service = new ClaudeService(store, usage, {
+      usagePollIntervalMs: 60_000,
+      storePollIntervalMs: 10,
+      readAccount: accountSwitch(key),
+      usageLog: (line) => lines.push(line),
+    });
+    running.push(service);
+    service.start();
+    await store.poll();
+    for (let i = 0; i < 100 && service.snapshot().rateLimits.length === 0; i += 1) await wait(20);
+    assert.deepEqual(service.snapshot().rateLimits.map((rate) => rate.remainingPercent), [60]);
+
+    key.value = "account-b";
+    // The switch is noticed by the poll ticker, not by the next 60s probe.
+    for (let i = 0; i < 300 && service.snapshot().rateLimits.length > 0; i += 1) await wait(20);
+    assert.deepEqual(service.snapshot().rateLimits, [], "the old login's number must not survive the switch");
+    await wait(60);
+    assert.deepEqual(service.snapshot().rateLimits, [], "and it must not come back");
+    assert.ok(lines.some((line) => /account changed/u.test(line)), "the switch is logged");
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test("drops a probe that finished after the account changed under it", async () => {
+  const f = await fixture();
+  const key = { value: "account-a" };
+  const lines: string[] = [];
+  let calls = 0;
+  let release: (() => void) | null = null;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await registry(f.sessions, 4_666);
+    const store = new ClaudeSessionStore({ home: f.root, isProcessAlive: () => true });
+    const usage = new ClaudeUsageReader({
+      command: "claude",
+      run: async () => {
+        calls += 1;
+        if (calls > 1) return never();
+        // The login changes while the CLI is still starting, which is the window
+        // where the old figure used to be filed under the new account.
+        key.value = "account-b";
+        await gate;
+        return weeklyPanel(80);
+      },
+    });
+    const service = new ClaudeService(store, usage, {
+      usagePollIntervalMs: 60_000,
+      storePollIntervalMs: 10,
+      readAccount: accountSwitch(key),
+      usageLog: (line) => lines.push(line),
+    });
+    running.push(service);
+    service.start();
+    await store.poll();
+    for (let i = 0; i < 100 && calls === 0; i += 1) await wait(10);
+    release!();
+    await wait(200);
+
+    // The 80% panel was printed for a login the notch is no longer pointed at, so
+    // it must not appear as this login's quota.
+    assert.ok(
+      !service.snapshot().rateLimits.some((rate) => rate.remainingPercent === 20),
+      "a mid-probe switch must not publish the old panel under the new account",
+    );
+    assert.ok(calls >= 2, "the new account gets its own probe after the old one settles");
+    assert.ok(lines.some((line) => /dropped/u.test(line)), "the discarded panel is logged");
+  } finally {
+    await rm(f.root, { recursive: true, force: true });
+  }
 });
 
 test("saves a good probe and keeps it, dimmed, when a later probe comes back empty", async () => {
@@ -160,6 +287,7 @@ test("saves a good probe and keeps it, dimmed, when a later probe comes back emp
       usagePollIntervalMs: 20,
       storePollIntervalMs: 10,
       usageCache: { load: () => null, save: (value) => saved.push(value) },
+      readAccount: () => "account-a",
     });
     running.push(service);
     service.start();
@@ -168,6 +296,7 @@ test("saves a good probe and keeps it, dimmed, when a later probe comes back emp
 
     assert.ok(calls >= 2, "a second probe ran");
     assert.equal(saved.length, 1, "only the good probe is cached");
+    assert.equal(saved[0]?.accountKey, "account-a", "the cache records whose quota it holds");
     assert.deepEqual(service.snapshot().rateLimits.map((rate) => rate.remainingPercent), [80]);
     assert.equal(service.snapshot().usageStatus?.state, "cached");
   } finally {
