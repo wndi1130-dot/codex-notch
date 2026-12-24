@@ -1,0 +1,5 @@
+/target
+**/target
+/src-tauri/gen
+/.cargo
+*.log

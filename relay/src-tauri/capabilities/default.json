@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main window: listen for state. Fixed to the top of the screen, so no dragging. No control over agents' work; the settings panel only edits claude-worker's account list and opens its login window (app commands in main.rs).",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
