@@ -512,6 +512,7 @@ test("keeps only sessions whose pid is alive and attaches the todo timeline", as
     await store.poll();
 
     const sessions = store.sessions();
+    assert.equal(store.liveRegistryCount, 1);
     assert.equal(sessions.length, 1);
     assert.equal(sessions[0]?.threadId, sessionId);
     assert.equal(sessions[0]?.mode, "working");
@@ -525,6 +526,28 @@ test("keeps only sessions whose pid is alive and attaches the todo timeline", as
       sessions[0]?.plan.map((step) => step.status),
       ["inProgress"],
     );
+  } finally {
+    await rm(fixture.home, { recursive: true, force: true });
+  }
+});
+
+test("exposes registry liveness independently from parsed session visibility", async () => {
+  const fixture = await createFixture();
+  try {
+    await writeRegistry(fixture, 4_242);
+    const alive = new Set([4_242]);
+    const store = new ClaudeSessionStore({
+      home: fixture.claudeHome,
+      isProcessAlive: (pid) => alive.has(pid),
+    });
+
+    await store.poll();
+    assert.equal(store.liveRegistryCount, 1);
+
+    alive.clear();
+    await store.poll();
+    assert.equal(store.liveRegistryCount, 0);
+    assert.equal(store.sessions().length, 0);
   } finally {
     await rm(fixture.home, { recursive: true, force: true });
   }

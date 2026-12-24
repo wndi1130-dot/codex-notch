@@ -1,11 +1,14 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type {
   ArtifactView,
   NotchSnapshot,
   RateLimitView,
   SessionProgress,
+  UsageStatus,
 } from "../../shared/contracts";
 import { emptySnapshot } from "../../shared/contracts";
 import {
@@ -21,13 +24,19 @@ import {
   mergeArtifactHistory,
   type ArtifactCacheStore,
 } from "./artifact-cache";
+import type { UsageRead } from "./app-server-client";
 import { JsonlSessionStore } from "./jsonl-session-store";
 import {
   RateLimitCache,
+  type CachedRateLimits,
   type RateLimitCacheStore,
 } from "./rate-limit-cache";
 
 const ACTIVE_MODES = new Set(["thinking", "working", "waiting"]);
+// The notch is glanced at, not watched: rollouts are re-read every 2s while it
+// is open and every 5s while folded, where only the status sliver shows.
+const OPEN_POLL_INTERVAL_MS = 2_000;
+const FOLDED_POLL_INTERVAL_MS = 5_000;
 // A single tool call can run for a long time without appending anything to the
 // rollout — a build, a test suite, a sleep. `updatedAt` only tracks the last
 // written record, so a short cutoff makes a healthy session blink out of the
@@ -42,6 +51,10 @@ const WEEK_MINUTES = 7 * 24 * 60;
 // One ring per bucket id, each capped by the insight module. The map itself is
 // capped too: a renamed or per-model bucket must not leak a new key forever.
 const MAX_RATE_HISTORY_IDS = 12;
+// The credential file is only stat'ed, never read. Every fifth tick is enough to
+// notice a login switch within seconds, and a changed stamp is confirmed on the
+// next tick so an atomic replace (briefly missing or empty) counts once.
+const AUTH_CHECK_TICKS = 5;
 const USAGE_WINDOW_MS = 24 * 60 * 60_000;
 const USAGE_SLICE_LIMIT = 6;
 const DELIVERABLE_EXTENSIONS = new Set([
@@ -223,33 +236,36 @@ function ratePeriod(rate: RateLimitView): "weekly" | "session" {
     : "session";
 }
 
-export interface RateLimitSource {
-  rateLimits: RateLimitView[];
-  observedAt: number;
-}
-
-export function resolveStableRateLimits(
-  sources: RateLimitSource[],
-  model: string | null,
+/**
+ * Drops windows that have already reset. A snapshot is used whole or not at all:
+ * mixing windows from different reads or accounts is how a stale number used to
+ * pose as current.
+ */
+export function activeRateLimits(
+  rateLimits: RateLimitView[],
+  observedAt: number,
   now = Date.now(),
 ): RateLimitView[] {
-  const resolved: RateLimitView[] = [];
-  const seenPeriods = new Set<string>();
-  for (const source of sources) {
-    if (source.observedAt <= 0) continue;
-    const active = source.rateLimits.filter((rate) =>
-      rate.resetsAt !== null
-        ? rate.resetsAt > now
-        : now - source.observedAt <= RATE_WITHOUT_RESET_MAX_AGE_MS,
-    );
-    for (const rate of selectRateLimitsForModel(active, model)) {
-      const period = ratePeriod(rate);
-      if (seenPeriods.has(period)) continue;
-      seenPeriods.add(period);
-      resolved.push({ ...rate });
+  return rateLimits.filter((rate) =>
+    rate.resetsAt !== null
+      ? rate.resetsAt > now
+      : now - observedAt <= RATE_WITHOUT_RESET_MAX_AGE_MS,
+  );
+}
+
+export type AuthStat = () => Promise<string | null>;
+
+export function defaultAuthStat(
+  filePath = path.join(process.env.CODEX_HOME ?? path.join(os.homedir(), ".codex"), "auth.json"),
+): AuthStat {
+  return async () => {
+    try {
+      const info = await stat(filePath);
+      return `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+    } catch {
+      return null;
     }
-  }
-  return resolved;
+  };
 }
 
 /**
@@ -272,25 +288,6 @@ export function codexUsageEntries(sessions: SessionProgress[], now: number): Usa
   return entries;
 }
 
-function latestRateLimits(
-  snapshots: ReturnType<JsonlSessionStore["snapshots"]>,
-  model: string | null,
-): RateLimitView[] {
-  const resolved: RateLimitView[] = [];
-  const seenPeriods = new Set<string>();
-  for (const entry of snapshots) {
-    const selected = selectRateLimitsForModel(entry.rateLimits, model);
-    for (const rate of selected) {
-      const period = ratePeriod(rate);
-      if (seenPeriods.has(period)) continue;
-      seenPeriods.add(period);
-      resolved.push(rate);
-    }
-    if (seenPeriods.size >= 2) break;
-  }
-  return resolved;
-}
-
 export class CodexService extends EventEmitter {
   readonly #store: JsonlSessionStore;
   readonly #rateCache: RateLimitCacheStore;
@@ -302,10 +299,20 @@ export class CodexService extends EventEmitter {
   // promotes it, which covers a first install made while the notch was running.
   #present = false;
   #ticker: NodeJS.Timeout | null = null;
-  #liveRateLimits: RateLimitView[] = [];
-  #liveRateLimitsAt = 0;
-  #cachedRateLimits: RateLimitView[] = [];
-  #cachedRateLimitsAt = 0;
+  #tickCount = 0;
+  #folded = false;
+  // `undefined` until the first read says whose usage this is.
+  #accountKey: string | null | undefined = undefined;
+  // False from a possible login change until the next successful read.
+  #identitySettled = false;
+  #liveRead: UsageRead | null = null;
+  #cached: CachedRateLimits | null = null;
+  #usageStatus: UsageStatus = { state: "checking", reason: null };
+  #rateRecordSeenAt: number | null = null;
+  readonly #authStat: AuthStat;
+  #authStamp: string | null | undefined = undefined;
+  #authPending: string | null | undefined = undefined;
+  #authChecking = false;
   readonly #rateHistory = new Map<string, RateObservation[]>();
   #artifacts: ArtifactView[] = [];
   #artifactSaveTimer: NodeJS.Timeout | null = null;
@@ -315,25 +322,47 @@ export class CodexService extends EventEmitter {
     store = new JsonlSessionStore(),
     rateCache: RateLimitCacheStore = new RateLimitCache(),
     artifactCache: ArtifactCacheStore = new ArtifactCache(),
+    authStat: AuthStat = defaultAuthStat(),
   ) {
     super();
     this.#store = store;
     this.#rateCache = rateCache;
     this.#artifactCache = artifactCache;
+    this.#authStat = authStat;
     this.#present = existsSync(this.#store.root);
     this.#snapshot = { ...this.#snapshot, present: this.#present };
     this.#artifacts = this.#artifactCache.load();
-    const cached = this.#rateCache.load();
-    if (cached) {
-      this.#cachedRateLimits = cached.rateLimits.map((rate) => ({ ...rate }));
-      this.#cachedRateLimitsAt = cached.observedAt;
-    }
+    // Kept aside until a read names the current account; before that nothing
+    // tells whether it belongs to this login.
+    this.#cached = this.#rateCache.load();
     this.#store.on("change", () => this.#rebuild());
   }
 
   start(): void {
-    this.#store.start();
-    this.#ticker = setInterval(() => this.#rebuild(), 1_000);
+    this.#store.start(this.#pollIntervalMs());
+    void this.checkAuth();
+    this.#startTicker();
+  }
+
+  /** Folded, only the status sliver is on screen, so everything re-reads slower. */
+  setFolded(folded: boolean): void {
+    if (folded === this.#folded) return;
+    this.#folded = folded;
+    this.#store.setActiveInterval(this.#pollIntervalMs());
+    if (this.#ticker) this.#startTicker();
+  }
+
+  #pollIntervalMs(): number {
+    return this.#folded ? FOLDED_POLL_INTERVAL_MS : OPEN_POLL_INTERVAL_MS;
+  }
+
+  #startTicker(): void {
+    if (this.#ticker) clearInterval(this.#ticker);
+    this.#ticker = setInterval(() => {
+      this.#rebuild();
+      this.#tickCount += 1;
+      if (this.#authPending !== undefined || this.#tickCount % AUTH_CHECK_TICKS === 0) void this.checkAuth();
+    }, this.#pollIntervalMs());
   }
 
   stop(): void {
@@ -354,10 +383,62 @@ export class CodexService extends EventEmitter {
     return findAccessibleArtifact(this.#artifacts, filePath);
   }
 
-  setLiveRateLimits(rateLimits: RateLimitView[], observedAt = Date.now()): void {
-    this.#liveRateLimits = rateLimits.map((rate) => ({ ...rate }));
-    this.#liveRateLimitsAt = observedAt;
+  /** Applies one full read. A different account discards everything learned for the previous one. */
+  setUsageRead(read: UsageRead): void {
+    if (this.#accountKey !== undefined && read.accountKey !== this.#accountKey) this.#rateHistory.clear();
+    this.#accountKey = read.accountKey;
+    this.#identitySettled = true;
+    if (this.#cached && this.#cached.accountKey !== read.accountKey) this.#cached = null;
+    this.#liveRead = { ...read, rateLimits: read.rateLimits.map((rate) => ({ ...rate })) };
+    this.#usageStatus = { state: "live", reason: null };
+    this.#recordRateHistory(read.rateLimits, read.observedAt);
+    if (read.accountKey) this.#rememberWeeklyRates(read.accountKey, read.rateLimits, read.observedAt);
     this.#rebuild();
+  }
+
+  /** The login may have changed: no number is shown until a new read says whose it is. */
+  setUsageChecking(): void {
+    this.#liveRead = null;
+    this.#identitySettled = false;
+    this.#usageStatus = { state: "checking", reason: null };
+    this.#rebuild();
+  }
+
+  setUsageError(reason: string): void {
+    // After a possible logout the previous account's cache is not this login's.
+    const cacheMatches =
+      this.#identitySettled && Boolean(this.#accountKey) && this.#cached?.accountKey === this.#accountKey;
+    this.#usageStatus = this.#liveRead || cacheMatches
+      ? { state: "cached", reason }
+      : { state: "unavailable", reason };
+    this.#rebuild();
+  }
+
+  /** Stats the credential file; emits `auth-changed` once a changed stamp holds for two checks. */
+  async checkAuth(): Promise<void> {
+    if (this.#authChecking) return;
+    this.#authChecking = true;
+    try {
+      const stamp = await this.#authStat();
+      if (this.#authStamp === undefined) {
+        this.#authStamp = stamp;
+        return;
+      }
+      if (stamp === this.#authStamp) {
+        this.#authPending = undefined;
+        return;
+      }
+      if (this.#authPending !== stamp) {
+        this.#authPending = stamp;
+        return;
+      }
+      this.#authStamp = stamp;
+      this.#authPending = undefined;
+      this.setUsageChecking();
+      this.emit("auth-changed");
+    } finally {
+      this.#authChecking = false;
+    }
   }
 
   controlTarget(sessionId: string): CodexControlTarget | null {
@@ -376,26 +457,32 @@ export class CodexService extends EventEmitter {
     };
   }
 
-  #rememberWeeklyRates(rateLimits: RateLimitView[], observedAt: number): void {
+  #rememberWeeklyRates(accountKey: string, rateLimits: RateLimitView[], observedAt: number): void {
     const weekly = rateLimits.filter((rate) =>
       ratePeriod(rate) === "weekly" && rate.resetsAt !== null && rate.resetsAt > observedAt,
     );
     if (!weekly.length) return;
-    const nextSignature = JSON.stringify(weekly);
-    const cachedSignature = JSON.stringify(this.#cachedRateLimits);
-    if (nextSignature === cachedSignature) return;
-    this.#cachedRateLimits = weekly.map((rate) => ({ ...rate }));
-    this.#cachedRateLimitsAt = observedAt;
-    this.#rateCache.save({
-      observedAt,
-      rateLimits: this.#cachedRateLimits,
-    });
+    if (
+      this.#cached?.accountKey === accountKey &&
+      JSON.stringify(weekly) === JSON.stringify(this.#cached.rateLimits)
+    ) return;
+    this.#cached = { accountKey, observedAt, rateLimits: weekly.map((rate) => ({ ...rate })) };
+    this.#rateCache.save(this.#cached);
+  }
+
+  #visibleRateLimits(now: number): RateLimitView[] {
+    if (this.#liveRead) return activeRateLimits(this.#liveRead.rateLimits, this.#liveRead.observedAt, now);
+    const cached = this.#cached;
+    if (
+      this.#usageStatus.state !== "cached" || !this.#identitySettled ||
+      !cached || cached.accountKey !== this.#accountKey
+    ) return [];
+    return activeRateLimits(cached.rateLimits, cached.observedAt, now);
   }
 
   /**
-   * Only freshly observed limits are recorded. The disk cache replays a weekly
-   * bucket with the timestamp of *this* run, so folding it in would flatten the
-   * slope with a reading that was never taken now.
+   * Only full reads are recorded, at the time they were taken. The disk cache and
+   * rollout records would replay old readings as if they were taken now.
    */
   #recordRateHistory(rateLimits: RateLimitView[], observedAt: number): void {
     for (const rate of rateLimits) {
@@ -456,19 +543,11 @@ export class CodexService extends EventEmitter {
       now,
     );
     const primary = sessions[0] ?? null;
-    const rateModel = primary?.model ?? resolvedSessions[0]?.model ?? null;
-    const parsedRateLimits = latestRateLimits(parsed, rateModel);
-    const freshRateLimits = resolveStableRateLimits([
-      { rateLimits: this.#liveRateLimits, observedAt: this.#liveRateLimitsAt },
-      { rateLimits: parsedRateLimits, observedAt: now },
-    ], rateModel, now);
-    this.#rememberWeeklyRates(freshRateLimits, now);
-    this.#recordRateHistory(freshRateLimits, now);
-    const rateLimits = resolveStableRateLimits([
-      { rateLimits: this.#liveRateLimits, observedAt: this.#liveRateLimitsAt },
-      { rateLimits: parsedRateLimits, observedAt: now },
-      { rateLimits: this.#cachedRateLimits, observedAt: this.#cachedRateLimitsAt },
-    ], rateModel, now).map((rate) => this.#withExhaustion(rate, now));
+    this.#noticeRateRecords(parsed);
+    // Every bucket of the current account is published; the renderer picks the
+    // one matching the session it is actually showing.
+    const rateLimits = this.#visibleRateLimits(now).map((rate) => this.#withExhaustion(rate, now));
+    const usageStatus = { ...this.#usageStatus };
     const usage = attributeUsage(codexUsageEntries(resolvedSessions, now), USAGE_SLICE_LIMIT);
     // The ledger is already ordered by updatedAt, and the notch only draws a
     // list, so the snapshot carries the newest entries instead of the history.
@@ -487,6 +566,7 @@ export class CodexService extends EventEmitter {
           sessions,
           artifacts,
           rateLimits,
+          usageStatus,
           usage,
           updatedAt: now,
         }
@@ -496,6 +576,7 @@ export class CodexService extends EventEmitter {
           connected: parsed.length > 0,
           artifacts,
           rateLimits,
+          usageStatus,
           usage,
           updatedAt: now,
         };
@@ -504,11 +585,27 @@ export class CodexService extends EventEmitter {
     const signature = snapshotSignature(next);
     const changed = signature !== this.#snapshotSignature;
     this.#snapshotSignature = signature;
-    // A live session animates elapsedMs, so it emits on every tick; a fully
-    // idle notch emits only when the snapshot content itself changes.
-    const live = sessions.some(
-      (session) => ACTIVE_MODES.has(session.mode) || session.attention !== null,
-    );
-    if (live || changed) this.emit("snapshot", next);
+    // Only content changes are pushed. elapsedMs alone used to emit every tick
+    // while a session was live, which repainted the notch once a second; the
+    // renderer keeps its own minute clock from `startedAt` instead.
+    if (changed) this.emit("snapshot", next);
+  }
+
+  /**
+   * A turn run by another App Server (the Codex app, `codex exec`) never notifies
+   * this notch, but it does append a rate-limit record to its rollout. The record
+   * has no account id, so its numbers are not used; a newer record only asks for
+   * a full read. Records present at start-up set the baseline.
+   */
+  #noticeRateRecords(parsed: ReturnType<JsonlSessionStore["snapshots"]>): void {
+    if (!parsed.length) return;
+    const newest = parsed.reduce((latest, entry) => Math.max(latest, entry.rateLimitsAt), 0);
+    if (this.#rateRecordSeenAt === null) {
+      this.#rateRecordSeenAt = newest;
+      return;
+    }
+    if (newest <= this.#rateRecordSeenAt) return;
+    this.#rateRecordSeenAt = newest;
+    this.emit("usage-hint");
   }
 }

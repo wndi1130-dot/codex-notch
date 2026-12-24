@@ -37,6 +37,8 @@ interface JsonlEnvelope {
 interface ParsedSession {
   session: SessionProgress;
   rateLimits: RateLimitView[];
+  /** Record time of the newest rate-limit record, 0 when the rollout has none. */
+  rateLimitsAt: number;
 }
 
 interface CachedSession extends ParsedSession {
@@ -371,6 +373,7 @@ interface ParseState {
   modifiedAt: number;
   session: SessionProgress;
   rateLimits: RateLimitView[];
+  rateLimitsAt: number;
   legacyDiff: DiffSummary;
   hasCompletedPatch: boolean;
   changedFiles: Set<string>;
@@ -416,6 +419,7 @@ function createParseState(filePath: string, modifiedAt: number): ParseState {
       stalledSince: null,
     },
     rateLimits: [],
+    rateLimitsAt: 0,
     legacyDiff: { ...EMPTY_DIFF },
     hasCompletedPatch: false,
     changedFiles: new Set<string>(),
@@ -538,7 +542,10 @@ function applyParseChunk(state: ParseState, content: string, modifiedAt: number)
         }
       } else if (type === "token_count") {
         const parsed = parseRateLimits(payload);
-        if (parsed.length) state.rateLimits = parsed;
+        if (parsed.length) {
+          state.rateLimits = parsed;
+          state.rateLimitsAt = Math.max(state.rateLimitsAt, timestamp);
+        }
         // `total_token_usage` is the rollout's own running total for the whole
         // session, so the newest record replaces the previous one. Summing the
         // records would count every turn again.
@@ -671,7 +678,7 @@ function finalizeParseState(state: ParseState, now: number): ParsedSession {
     now,
   );
 
-  return { session, rateLimits: state.rateLimits };
+  return { session, rateLimits: state.rateLimits, rateLimitsAt: state.rateLimitsAt };
 }
 
 export function parseSessionJsonl(options: {
@@ -867,10 +874,15 @@ export class JsonlSessionStore extends EventEmitter {
     this.#timer = null;
   }
 
+  /** Takes effect from the next poll; a folded notch asks for a slower one. */
+  setActiveInterval(intervalMs: number): void {
+    this.#activeIntervalMs = intervalMs;
+  }
+
   snapshots(): ParsedSession[] {
     return [...this.#cache.values()]
       .sort((left, right) => right.session.updatedAt - left.session.updatedAt)
-      .map(({ session, rateLimits }) => ({ session, rateLimits }));
+      .map(({ session, rateLimits, rateLimitsAt }) => ({ session, rateLimits, rateLimitsAt }));
   }
 
   controlTarget(threadId: string): StoredSessionTarget | null {
@@ -930,6 +942,7 @@ export class JsonlSessionStore extends EventEmitter {
             parseState: read.state,
             session,
             rateLimits: parsed.rateLimits,
+            rateLimitsAt: parsed.rateLimitsAt,
           });
           changed = true;
         } catch {

@@ -9,9 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import type { RateLimitView } from "../../shared/contracts";
 
-const CACHE_VERSION = 1;
+// Version 1 carried no account, so a value from a previous login could be
+// replayed after a switch. It is ignored rather than migrated.
+const CACHE_VERSION = 2;
 
 export interface CachedRateLimits {
+  /** SHA-256 of the account the values were read for. */
+  accountKey: string;
   observedAt: number;
   rateLimits: RateLimitView[];
 }
@@ -62,24 +66,28 @@ export class RateLimitCache implements RateLimitCacheStore {
     try {
       const payload = asObject(JSON.parse(readFileSync(this.#filePath, "utf8")));
       if (payload?.version !== CACHE_VERSION) return null;
+      const accountKey = typeof payload.accountKey === "string" && payload.accountKey ? payload.accountKey : null;
       const observedAt = asNumber(payload.observedAt);
       const rawRates = Array.isArray(payload.rateLimits) ? payload.rateLimits : [];
       const rateLimits = rawRates
         .map(parseRateLimit)
         .filter((rate): rate is RateLimitView => rate !== null);
-      return observedAt !== null && rateLimits.length ? { observedAt, rateLimits } : null;
+      return accountKey && observedAt !== null && rateLimits.length
+        ? { accountKey, observedAt, rateLimits }
+        : null;
     } catch {
       return null;
     }
   }
 
   save(snapshot: CachedRateLimits): void {
-    if (!snapshot.rateLimits.length) return;
+    if (!snapshot.rateLimits.length || !snapshot.accountKey) return;
     const temporaryPath = `${this.#filePath}.${process.pid}.tmp`;
     try {
       mkdirSync(path.dirname(this.#filePath), { recursive: true });
       writeFileSync(temporaryPath, JSON.stringify({
         version: CACHE_VERSION,
+        accountKey: snapshot.accountKey,
         observedAt: snapshot.observedAt,
         rateLimits: snapshot.rateLimits,
       }), { encoding: "utf8", mode: 0o600 });

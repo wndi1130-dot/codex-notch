@@ -286,6 +286,7 @@ export class ClaudeSessionStore extends EventEmitter {
   #running = false;
   #activeIntervalMs = ACTIVE_POLL_INTERVAL_MS;
   #signature = "";
+  #liveRegistryCount = 0;
 
   constructor(options: { home?: string; isProcessAlive?: (pid: number) => boolean } = {}) {
     super();
@@ -298,6 +299,16 @@ export class ClaudeSessionStore extends EventEmitter {
 
   get projectsRoot(): string {
     return this.#projectsRoot;
+  }
+
+  /**
+   * Number of currently live Claude registry sessions from the last completed poll.
+   *
+   * This is deliberately separate from `sessions()`: the latter is a parsed/cache view
+   * used for rendering, while process-gating needs the registry's PID liveness result.
+   */
+  get liveRegistryCount(): number {
+    return this.#liveRegistryCount;
   }
 
   start(intervalMs = ACTIVE_POLL_INTERVAL_MS): void {
@@ -315,6 +326,11 @@ export class ClaudeSessionStore extends EventEmitter {
     this.#timer = null;
   }
 
+  /** Takes effect from the next poll; a folded notch asks for a slower one. */
+  setActiveInterval(intervalMs: number): void {
+    this.#activeIntervalMs = intervalMs;
+  }
+
   sessions(): SessionProgress[] {
     return [...this.#cache.values()]
       .map((entry) => entry.session)
@@ -324,8 +340,11 @@ export class ClaudeSessionStore extends EventEmitter {
   async poll(): Promise<void> {
     if (this.#polling) return;
     this.#polling = true;
+    let liveChanged = false;
     try {
       const live = await this.#liveSessions();
+      liveChanged = live.size !== this.#liveRegistryCount;
+      this.#liveRegistryCount = live.size;
       for (const key of this.#cache.keys()) {
         if (!live.has(key)) this.#cache.delete(key);
       }
@@ -344,7 +363,7 @@ export class ClaudeSessionStore extends EventEmitter {
 
     const sessions = this.sessions();
     const signature = JSON.stringify(sessions);
-    if (signature !== this.#signature) {
+    if (liveChanged || signature !== this.#signature) {
       this.#signature = signature;
       this.emit("change", sessions);
     }

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseAppServerRateLimits } from "../src/main/codex/app-server-client";
+import { createHash } from "node:crypto";
 import {
-  resolveStableRateLimits,
+  parseAppServerRateLimitRead,
+  parseAppServerRateLimits,
+} from "../src/main/codex/app-server-client";
+import {
+  activeRateLimits,
   selectRateLimitsForModel,
 } from "../src/main/codex/codex-service";
 import type { RateLimitView } from "../src/shared/contracts";
@@ -61,35 +65,53 @@ test("rejects an explicitly different model bucket while retaining generic Codex
   );
 });
 
-test("retains the last compatible weekly value until its reset when fresh sources disappear", () => {
+test("keeps every bucket and the hashed account of a full read, and flags a reached limit", () => {
+  const read = parseAppServerRateLimitRead({
+    accountId: "account-123",
+    rateLimitsByLimitId: {
+      codex: {
+        limitId: "codex",
+        limitName: null,
+        primary: { usedPercent: 100, windowDurationMins: 10_080, resetsAt: 1_789_805_566 },
+        secondary: null,
+        rateLimitReachedType: "rate_limit_reached",
+      },
+      codex_bengalfox: {
+        limitId: "codex_bengalfox",
+        limitName: "GPT-5.3-Codex-Spark",
+        primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1_789_700_000 },
+        secondary: { usedPercent: 0, windowDurationMins: 10_080, resetsAt: 1_789_800_000 },
+      },
+    },
+  }, 42);
+
+  assert.equal(read.accountKey, createHash("sha256").update("account-123").digest("hex"));
+  assert.equal(read.observedAt, 42);
+  assert.deepEqual(read.rateLimits.map((rate) => rate.label), [
+    "Codex · weekly",
+    "GPT-5.3-Codex-Spark · session",
+    "GPT-5.3-Codex-Spark · weekly",
+  ]);
+  assert.equal(read.rateLimits[0]?.reached, true);
+  assert.equal(read.rateLimits[1]?.reached, undefined);
+  assert.equal(parseAppServerRateLimitRead({ rateLimits: null }).accountKey, null);
+});
+
+test("drops only windows that have reset, and undated windows once they are old", () => {
   const now = 1_800_000_000_000;
-  const cached: RateLimitView = {
+  const weekly: RateLimitView = {
     id: "codex:weekly",
     label: "Codex · weekly",
     usedPercent: 37,
     remainingPercent: 63,
-    resetsAt: now + 6 * 24 * 60 * 60_000,
+    resetsAt: now + 60_000,
     windowMinutes: 10_080,
   };
-  const mismatched: RateLimitView = {
-    ...cached,
-    id: "codex_bengalfox:primary",
-    label: "GPT-5.3-Codex-Spark · weekly",
-    usedPercent: 0,
-    remainingPercent: 100,
-  };
+  const undated: RateLimitView = { ...weekly, id: "codex:session", resetsAt: null, windowMinutes: 300 };
 
-  const resolved = resolveStableRateLimits([
-    { rateLimits: [mismatched], observedAt: now },
-    { rateLimits: [], observedAt: now },
-    { rateLimits: [cached], observedAt: now - 60 * 60_000 },
-  ], "gpt-5.6-sol", now);
-
-  assert.deepEqual(resolved.map((rate) => rate.remainingPercent), [63]);
-  assert.deepEqual(
-    resolveStableRateLimits([
-      { rateLimits: [cached], observedAt: now - 60 * 60_000 },
-    ], "gpt-5.6-sol", cached.resetsAt!),
-    [],
-  );
+  assert.deepEqual(activeRateLimits([weekly, undated], now, now).map((rate) => rate.id), [
+    "codex:weekly",
+    "codex:session",
+  ]);
+  assert.deepEqual(activeRateLimits([weekly, undated], now - 11 * 60_000, now + 60_000), []);
 });

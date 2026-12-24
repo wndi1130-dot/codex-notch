@@ -27,7 +27,9 @@ test("pins the notch at top center without a draggable window region", async () 
 
   assert.match(main, /movable:\s*false/);
   assert.match(main, /setMovable\(false\)/);
-  assert.match(main, /TOPMOST_LEVEL = "floating"/);
+  // "floating" parks the window behind the taskbar on Windows and lost the
+  // topmost band whenever the taskbar did.
+  assert.match(main, /TOPMOST_LEVEL = "screen-saver"/);
   assert.match(main, /setBounds\(nextBounds, false\)/);
   assert.doesNotMatch(main, /window\.on\("blur"[\s\S]{0,120}moveTop/);
   assert.match(main, /display\.bounds\.x \+ \(display\.bounds\.width - size\.width\) \/ 2/);
@@ -78,15 +80,16 @@ test("ships live model, EFFORT, and simple-instruction controls", async () => {
   assert.match(html, /id="instruction-form"/);
   assert.match(html, /<label class="eyebrow instruction-label" for="instruction-input">간단 지시<\/label>/);
   assert.match(renderer, /codexNotch\.getModels\(force\)/);
-  assert.match(renderer, /MODEL_REFRESH_MS = 60_000/);
-  assert.match(renderer, /setInterval\(\(\) => void refreshModels\(false\), MODEL_REFRESH_MS\)/);
+  assert.doesNotMatch(renderer, /MODEL_REFRESH_MS/);
+  assert.doesNotMatch(renderer, /setInterval\(\(\) => void refreshModels/);
+  assert.match(renderer, /if \(!models\.length\) \{\s*await refreshModels\(\)/);
   assert.match(renderer, /currentModelLabel\(displaySession\)/);
-  assert.match(renderer, /return snapshot\.rateLimits\.find\(isWeeklyRate\) \?\? null/);
+  assert.match(renderer, /return weeklyRatesForDisplay\(\)\[0\] \?\? null/);
   assert.match(renderer, /"주간 활동량"/);
   assert.match(renderer, /codexNotch\.sendInstruction\(/);
   assert.match(renderer, /instructionInput\.disabled = false/);
   assert.match(renderer, /instructionForm\.addEventListener\("click"[\s\S]*instructionInput\.focus/);
-  assert.match(renderer, /elements\.instructionSend\.disabled = unavailable \|\| busy \|\| !elements\.instructionInput\.value\.trim\(\)/);
+  assert.match(renderer, /elements\.instructionSend\.disabled =\s*unavailable \|\| Boolean\(modelLoadError\) \|\| busy/);
   assert.match(renderer, /진행 중이면 완료 후 같은 Codex 작업의 다음 턴으로 예약됩니다/);
   assert.match(renderer, /선택한 Codex 작업의 다음 턴으로 바로 전송됩니다/);
   assert.match(renderer, /\? "계속하기"/);
@@ -170,9 +173,15 @@ test("lets the user dismiss the notch and opt into login startup", async () => {
   // so the two mechanisms cannot disagree.
   assert.match(main, /writeShortcut\(targets\.startup, true\)/);
   assert.match(main, /"DELETE",[\s\S]{0,60}WINDOWS_RUN_KEY/);
-  // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown;
-  // the periodic guard never does.
-  assert.match(main, /if \(forceRaise\)\s+raiseWindow\(window, true\)/);
+  // Windows can push a topmost window under an ordinary one and leave both the
+  // WS_EX_TOPMOST bit and Electron's flag reading true, so asking
+  // `isAlwaysOnTop()` first is what let the notch sit buried for two days.
+  assert.match(main, /window\.setAlwaysOnTop\(true, TOPMOST_LEVEL\);\s*reposition\(\)/);
+  assert.doesNotMatch(main, /if \(!window\.isAlwaysOnTop\(\)\)/);
+  // A deliberate gesture (shortcut relaunch, tray restore) bypasses the cooldown.
+  // The periodic guard raises as well, through the cooldown — re-asserting the
+  // level alone never climbs back over whatever took the top of the band.
+  assert.match(main, /raiseWindow\(window, forceRaise\)/);
   assert.match(main, /function raiseWindow\(window, deliberate = false\)/);
   assert.match(main, /if \(!deliberate && now - lastMoveTopAt < MOVE_TOP_COOLDOWN_MS\)/);
   assert.match(main, /MOVE_TOP_COOLDOWN_MS = 60_000/);

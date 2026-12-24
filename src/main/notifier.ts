@@ -9,6 +9,7 @@ import type {
   RateLimitView,
   SessionProgress,
 } from "../shared/contracts";
+import { selectRateLimitsForModel } from "./codex/codex-service";
 
 // v2 keys carry the vendor. v1 entries are dropped instead of reused, which
 // costs at most one duplicate notification on the first run after an upgrade.
@@ -186,7 +187,10 @@ export class NotchNotifier {
 
   handle(snapshot: NotchSnapshot, now = Date.now()): void {
     this.#handleAttention(snapshot.vendor, snapshot.attention, now);
-    for (const rate of snapshot.rateLimits) this.#handleRate(snapshot.vendor, rate, now);
+    // Codex now publishes model-specific buckets too; toasts stay on the general limit.
+    for (const rate of selectRateLimitsForModel(snapshot.rateLimits, null)) {
+      this.#handleRate(snapshot.vendor, rate, now);
+    }
     this.#handleStalls(snapshot, now);
     this.#seen.add(snapshot.vendor);
   }

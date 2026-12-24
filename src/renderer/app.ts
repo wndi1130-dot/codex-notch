@@ -173,7 +173,7 @@ let lastAnnouncedMessage = "";
 let lastAnnouncedMode: NotchSnapshot["mode"] | null = null;
 let lastAnnouncedAttention: AttentionKind | null = null;
 let modelPopoverOpen = false;
-let modelsLoading = true;
+let modelsLoading = false;
 let modelsRefreshing = false;
 let modelLoadError: string | null = null;
 let models: ModelOption[] = [];
@@ -192,7 +192,6 @@ const FOLD_ANIMATION_MS = 280;
 // window for long input. Codex keeps the App Server's own ceiling.
 const CLAUDE_INSTRUCTION_MAX_LENGTH = 300;
 const CODEX_INSTRUCTION_MAX_LENGTH = 1_200;
-const MODEL_REFRESH_MS = 60_000;
 const MINUTE_TEXT_REFRESH_MS = 60_000;
 const LIVE_ANNOUNCE_MIN_INTERVAL_MS = 5_000;
 const BASE_PHASE_FONT_SIZE = 12;
@@ -372,6 +371,28 @@ function isWeeklyRate(rate: RateLimitView): boolean {
   );
 }
 
+// Mirrors `explicitModelId`/`selectRateLimitsForModel` in main/codex/codex-service.ts;
+// the renderer is a plain script and cannot import it.
+function explicitModelId(value: string): string | null {
+  const normalized = value.toLowerCase().replace(/[\s_]+/g, "-");
+  const match = normalized.match(/gpt-?(\d+(?:\.\d+)?)(?:-codex)?(?:-([a-z][a-z0-9]*))?/u);
+  if (!match?.[1]) return null;
+  return `gpt-${match[1]}${match[2] ? `-${match[2]}` : ""}`;
+}
+
+function selectRatesForModel(rates: RateLimitView[], model: string | null): RateLimitView[] {
+  if (!rates.length) return [];
+  const generic = rates.filter((rate) => explicitModelId(rate.label) === null);
+  if (!model) return generic.length ? generic : rates;
+  const current = explicitModelId(model);
+  if (!current) return generic;
+  const exact = rates.filter((rate) => explicitModelId(rate.label) === current);
+  if (exact.length) return exact;
+  const currentBase = current.match(/^gpt-\d+(?:\.\d+)?/u)?.[0] ?? current;
+  const sameBase = rates.filter((rate) => explicitModelId(rate.label) === currentBase);
+  return sameBase.length ? sameBase : generic;
+}
+
 function ratePeriodLabel(rate: RateLimitView): string {
   return isWeeklyRate(rate) ? "주간 활동량" : "세션 활동량";
 }
@@ -426,13 +447,14 @@ function scheduleContentFit(): void {
   });
 }
 
+// Minutes only: a seconds clock repainted the whole notch every second for a
+// number nobody reads at that resolution.
 function formatDuration(milliseconds: number): string {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1_000));
-  const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
+  const totalMinutes = Math.max(0, Math.floor(milliseconds / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
   if (hours > 0) return `${hours}시간 ${minutes}분`;
-  return `${minutes}분 ${String(seconds).padStart(2, "0")}초`;
+  return totalMinutes > 0 ? `${minutes}분` : "1분 미만";
 }
 
 function formatSessionTime(session: SessionProgress): string {
@@ -518,8 +540,17 @@ function formatStallText(stalledSince: number | null | undefined): string {
   return `${Math.floor(minutes / 60)}시간째 조용함`;
 }
 
+// Codex publishes every bucket of the account; the gauge follows the session on
+// screen, so a Spark session shows the Spark limit and anything else the general one.
+function weeklyRatesForDisplay(): RateLimitView[] {
+  const weekly = snapshot.rateLimits.filter(isWeeklyRate);
+  return snapshot.vendor === "codex"
+    ? selectRatesForModel(weekly, currentDisplaySession()?.model ?? null)
+    : weekly;
+}
+
 function primaryRate(): RateLimitView | null {
-  return snapshot.rateLimits.find(isWeeklyRate) ?? null;
+  return weeklyRatesForDisplay()[0] ?? null;
 }
 
 function modelDisplayName(modelId: string | null): string {
@@ -694,8 +725,8 @@ function renderControls(session: SessionProgress | null): void {
   const activeSession = Boolean(
     session && (session.mode === "thinking" || session.mode === "working" || session.mode === "waiting"),
   );
-  const unavailable = modelsLoading || Boolean(modelLoadError) || !preference || localOnly;
-  const controlsLocked = unavailable || busy;
+  const unavailable = modelsLoading || !preference || localOnly;
+  const controlsLocked = busy || localOnly;
 
   elements.modelToggle.disabled = controlsLocked;
   elements.modelToggle.setAttribute("aria-expanded", String(modelPopoverOpen && !controlsLocked));
@@ -704,13 +735,17 @@ function renderControls(session: SessionProgress | null): void {
   const effortCount = preference?.model.supportedReasoningEfforts.length ?? 0;
   elements.effortPrev.disabled = controlsLocked || effortCount < 2;
   elements.effortNext.disabled = controlsLocked || effortCount < 2;
-  setText(elements.modelValue, preference?.model.displayName ?? (modelsLoading ? "불러오는 중" : "사용 불가"));
+  setText(
+    elements.modelValue,
+    preference?.model.displayName ?? (modelsLoading ? "불러오는 중" : targetThreadId ? "불러오기" : "사용 불가"),
+  );
   setText(elements.effortValue, preference?.effort.toUpperCase() ?? "—");
   setText(elements.controlSummary,
     preference ? `${preference.model.displayName} · ${preference.effort.toUpperCase()}` : "제어할 Codex 작업 없음");
 
   elements.instructionInput.disabled = false;
-  elements.instructionSend.disabled = unavailable || busy || !elements.instructionInput.value.trim();
+  elements.instructionSend.disabled =
+    unavailable || Boolean(modelLoadError) || busy || !elements.instructionInput.value.trim();
   setText(elements.instructionSend,
     status?.state === "queued"
       ? "예약됨"
@@ -1243,6 +1278,10 @@ function refreshStallText(): void {
 
 function refreshMinuteTexts(): void {
   if (folded && !foldTransition) return;
+  // Snapshots now arrive only when their content changes, so the minute clock
+  // owns every elapsed text, including the hub pods a full render redraws.
+  if (state.focused === null && state.agents.length > 1) scheduleRender();
+  refreshElapsedTexts();
   updateRateResetTexts();
   refreshStallText();
   updateSessionTimes();
@@ -1253,9 +1292,7 @@ function refreshMinuteTexts(): void {
 function renderRates(): void {
   // Weekly only: the five-hour window resets too often to plan around, and two
   // rows of near-identical bars made neither of them read.
-  const visibleRates = snapshot.rateLimits
-    .filter(isWeeklyRate)
-    .slice(0, 2);
+  const visibleRates = weeklyRatesForDisplay().slice(0, 2);
   const nextKey = JSON.stringify(
     visibleRates.map((rate) => [
       rate.id,
@@ -1416,12 +1453,19 @@ function render(): void {
   const rate = primaryRate();
   const remaining = rate?.remainingPercent ?? 0;
   const hasGauge = Boolean(rate);
-  setHidden(elements.limitValue, !hasGauge);
-  setText(elements.limitValue, hasGauge ? `${Math.round(remaining)}%` : "");
+  // "Not known yet" and "cannot be known" must not look alike, and neither may
+  // look like an almost empty limit. Both vendors now carry a status.
+  const usageStatus = snapshot.usageStatus ?? null;
+  const usageState = usageStatus?.state ?? (hasGauge ? "live" : "checking");
+  const exhausted = hasGauge && (rate?.reached === true || remaining <= 0);
+  const statusMark = hasGauge || !usageStatus ? "" : usageState === "checking" ? "…" : "—";
+  setHidden(elements.limitValue, !hasGauge && !statusMark);
+  setText(elements.limitValue, hasGauge ? `${Math.round(remaining)}%` : statusMark);
   const usage = hasGauge
-    ? usagePalette(remaining, snapshot.vendor)
+    ? usagePalette(exhausted ? 0 : remaining, snapshot.vendor)
     : { color: "#69727d", rgb: "105, 114, 125", band: "unknown" };
   setData(elements.limitRing, "hasRate", String(hasGauge));
+  setData(elements.limitRing, "usageState", usageState);
   setData(elements.limitRing, "gaugeKind", "weekly");
   setData(elements.limitRing, "usageBand", usage.band);
   setCssVar(elements.limitRing, "--liquid-color", usage.color);
@@ -1451,9 +1495,16 @@ function render(): void {
   limitGauge.setActive(liquidActiveSessions > 0);
   const rateLabel = "주간 활동량";
   const activeSessionLabel = liquidActiveSessions > 0 ? ` · 활성 세션 ${liquidActiveSessions}개` : "";
+  const staleLabel = usageState === "cached" ? " (마지막 확인값)" : "";
+  const gaugeText = exhausted ? `${rateLabel} 한도 도달` : `${rateLabel} ${Math.round(remaining)}% 남음`;
+  const missingText = usageState === "unavailable"
+    ? `주간 사용량을 확인할 수 없음${usageStatus?.reason ? ` · ${usageStatus.reason}` : ""}`
+    : usageState === "checking"
+      ? "주간 사용량 확인 중"
+      : "이 세션 모델에 맞는 주간 한도 없음";
   setTitle(elements.limitRing, hasGauge
-    ? `${rateLabel} ${Math.round(remaining)}% 남음${activeSessionLabel}`
-    : "주간 사용량 확인 중");
+    ? `${gaugeText}${staleLabel}${activeSessionLabel}`
+    : missingText);
   const ringState = attention
     ? "응답 필요"
     : displayMode === "complete"
@@ -1465,8 +1516,8 @@ function render(): void {
           : "세션 대기 중";
   const agentLabel = isClaude ? "Claude" : "Codex";
   setAriaLabel(elements.limitRing, hasGauge
-    ? `${agentLabel} ${rateLabel} ${Math.round(remaining)}% 남음. ${ringState}.`
-    : `${agentLabel} 주간 사용량 확인 중. ${ringState}.`);
+    ? `${agentLabel} ${gaugeText}${staleLabel}. ${ringState}.`
+    : `${agentLabel} ${missingText}. ${ringState}.`);
 
   const plan = displaySession?.plan ?? [];
   const completedSteps = plan.filter((step) => step.status === "completed").length;
@@ -1837,6 +1888,10 @@ function activateActivitySurface(): void {
 async function toggleModelPopover(): Promise<void> {
   if (elements.modelToggle.disabled) return;
   if (!expanded) await setExpanded(true);
+  if (!models.length) {
+    await refreshModels();
+    if (!models.length) return;
+  }
   modelPopoverOpen = !modelPopoverOpen;
   render();
 }
@@ -1990,8 +2045,6 @@ window.codexNotch.onViewState((state) => {
   render();
 });
 
-void refreshModels();
-window.setInterval(() => void refreshModels(false), MODEL_REFRESH_MS);
 window.setInterval(refreshMinuteTexts, MINUTE_TEXT_REFRESH_MS);
 
 void window.codexNotch.getState().then((initial) => {

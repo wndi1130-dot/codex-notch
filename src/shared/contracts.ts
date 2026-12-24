@@ -54,6 +54,18 @@ export interface RateLimitView {
    * knowing whether that is two hours or two days.
    */
   exhaustsAt?: number | null;
+  /** The backend reports this bucket's limit as reached, whatever the percentage says. */
+  reached?: boolean;
+}
+
+/**
+ * Where the rate numbers come from. `checking` and `unavailable` both mean no
+ * number, and the gauge must not look the same for "not yet known" and "cannot
+ * be known".
+ */
+export interface UsageStatus {
+  state: "live" | "cached" | "checking" | "unavailable";
+  reason: string | null;
 }
 
 export interface AttentionRequest {
@@ -152,6 +164,8 @@ export interface NotchSnapshot {
   sessions: SessionProgress[];
   artifacts: ArtifactView[];
   rateLimits: RateLimitView[];
+  /** Codex only: whether `rateLimits` is a fresh read, a last known value, or absent. */
+  usageStatus?: UsageStatus;
   /** Token attribution over a recent window, largest first. */
   usage: UsageSlice[];
   updatedAt: number;

@@ -67,6 +67,9 @@ test("derives thinking state, model metadata, and remaining rate limit", () => {
     parsed.rateLimits.map((rate) => rate.label),
     ["Codex · session", "Codex · weekly"],
   );
+  // The record's own time, not the time it was parsed: stamping "now" made old
+  // rollouts look like fresh readings.
+  assert.equal(parsed.rateLimitsAt, baseTime + 3_000);
 });
 
 test("uses the latest turn model and classifies a seven-day primary bucket as weekly", () => {

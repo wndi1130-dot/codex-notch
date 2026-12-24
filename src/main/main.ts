@@ -23,7 +23,9 @@ import type {
 } from "../shared/contracts";
 import { InstructionController } from "./codex/instruction-controller";
 import { CodexService } from "./codex/codex-service";
-import { ClaudeService } from "./claude/claude-service";
+import { ClaudeService, claudeUsageCacheFile } from "./claude/claude-service";
+import { ClaudeSessionStore } from "./claude/claude-session-store";
+import { ClaudeUsageReader, claudeUsageLogFile } from "./claude/claude-usage";
 import {
   claudeHome,
   clear as clearClaudeInstruction,
@@ -40,6 +42,7 @@ import {
   clearRuntimeMarker,
   runtimeMarkerPath,
   writeRuntimeMarker,
+  RUNTIME_MARKER_HEARTBEAT_MS,
 } from "./runtime-marker";
 import {
   desktopShortcutPath,
@@ -66,7 +69,12 @@ const EXPANDED_SIZE = { width: 790, height: 470 };
 const FOLDED_SIZE = { width: 56, height: 38 };
 const FOLDED_VISIBLE_HEIGHT = 14;
 const THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TOPMOST_LEVEL = "floating";
+// Not "floating": on Windows Electron parks the macOS dock-level names
+// right behind the taskbar. Whenever a full-screen or maximised app took the
+// taskbar out of the topmost band, the notch was dragged out with it and every
+// 5s guard pass re-parked it there, so it stayed buried (09-28, WS_EX_TOPMOST
+// off for minutes). "screen-saver" is a plain HWND_TOPMOST on Windows.
+const TOPMOST_LEVEL = "screen-saver";
 // Event handlers (hide, closed, display-*, powerMonitor) drive immediate
 // recovery, so the periodic guard only has to act as a slow safety net.
 const WINDOW_GUARD_INTERVAL_MS = 5_000;
@@ -78,6 +86,7 @@ const RENDERER_RETRY_LIMIT = 5;
 const PREFERENCES_FILE = "notch-preferences.json";
 const TRAY_ICON_SIZE = 16;
 const CLAUDE_QUEUE_POLL_MS = 2_000;
+const NOTIFIER_RECHECK_MS = 30_000;
 const QUIET_SHORT_MS = 30 * 60_000;
 const QUIET_LONG_MS = 2 * 60 * 60_000;
 const CLAUDE_INSTRUCTION_REJECTIONS: Record<EnqueueRejection, string> = {
@@ -99,10 +108,15 @@ let lastMoveTopAt = 0;
 let appliedShapeFolded: boolean | null = null;
 let windowGuard: NodeJS.Timeout | null = null;
 let windowRecovery: NodeJS.Timeout | null = null;
+let markerHeartbeat: NodeJS.Timeout | null = null;
 let claudeQueueWatch: NodeJS.Timeout | null = null;
 let quietTimer: NodeJS.Timeout | null = null;
 const codexService = new CodexService();
-const claudeService = new ClaudeService();
+const claudeUsageLog = claudeUsageLogFile();
+const claudeService = new ClaudeService(new ClaudeSessionStore(), new ClaudeUsageReader({ log: claudeUsageLog }), {
+  usageCache: claudeUsageCacheFile(),
+  usageLog: claudeUsageLog,
+});
 const instructionController = new InstructionController(codexService);
 // One slot per agent. Codex fills its own; the Claude service takes the other.
 const agentSnapshots = new Map<AgentVendor, NotchSnapshot>();
@@ -543,6 +557,8 @@ function sendViewState(target: BrowserWindow | null = mainWindow): void {
 
 function applyViewState(nextFolded: boolean, nextExpanded: boolean, push: boolean): void {
   folded = nextFolded;
+  claudeService.setFolded(folded);
+  codexService.setFolded(folded);
   expanded = nextFolded ? false : nextExpanded;
   preferences.folded = folded;
   preferences.expanded = expanded;
@@ -579,10 +595,22 @@ function enforceWindowPresence(forceRaise = false): void {
 
   const window = mainWindow;
   if (window.isMinimized()) window.restore();
-  if (!window.isAlwaysOnTop()) window.setAlwaysOnTop(true, TOPMOST_LEVEL);
+  // `isAlwaysOnTop()` reports the flag Electron stored, not where Windows put
+  // the window. A full-screen app, a shell restart or an elevated prompt can
+  // drop a topmost window below ordinary windows while leaving the flag — and
+  // the WS_EX_TOPMOST bit — untouched, which is exactly the state the notch got
+  // stuck in: running, painting, and buried under a maximised window with no
+  // way to notice. Re-assert the level on every pass instead of asking. It is
+  // one SetWindowPos with SWP_NOACTIVATE, so it costs nothing and never takes
+  // focus.
+  window.setAlwaysOnTop(true, TOPMOST_LEVEL);
   reposition();
   if (!window.isVisible() && !window.webContents.isLoading()) window.showInactive();
-  if (forceRaise) raiseWindow(window, true);
+  // Re-asserting the level restores the topmost invariant, but nothing inside
+  // it climbs back over a window that took the top of the band. The cooldown
+  // was written for exactly this pass — a bounded raise the guard owns — and
+  // was never wired to it, which left the guard with no way to recover at all.
+  raiseWindow(window, forceRaise);
 }
 
 function startWindowGuard(): void {
@@ -595,6 +623,34 @@ function stopWindowGuard(): void {
   if (windowRecovery) clearTimeout(windowRecovery);
   windowGuard = null;
   windowRecovery = null;
+}
+
+/**
+ * The launcher hook reads this file to decide whether to start the notch, and a
+ * single write at start-up is not enough to keep it honest: one failed write
+ * leaves the marker naming a run that ended days ago, and a crash leaves a pid
+ * Windows is free to hand to something else. Beating it keeps the file's age,
+ * not its pid, the thing the reader trusts.
+ */
+function writeMarkerBeat(startedAt: number): void {
+  writeRuntimeMarker(runtimeMarkerPath(localAppDataRoot()), {
+    pid: process.pid,
+    startedAt,
+    heartbeatAt: Date.now(),
+  });
+}
+
+function startMarkerHeartbeat(startedAt: number): void {
+  if (markerHeartbeat) return;
+  writeMarkerBeat(startedAt);
+  markerHeartbeat = setInterval(() => writeMarkerBeat(startedAt), RUNTIME_MARKER_HEARTBEAT_MS);
+  // A beat is bookkeeping, not work: it must never hold an idle machine awake.
+  markerHeartbeat.unref();
+}
+
+function stopMarkerHeartbeat(): void {
+  if (markerHeartbeat) clearInterval(markerHeartbeat);
+  markerHeartbeat = null;
 }
 
 function setNotchHidden(hidden: boolean): void {
@@ -705,6 +761,8 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // The instruction box takes short commands; the dictionaries only cost memory.
+      spellcheck: false,
     },
   });
 
@@ -779,6 +837,11 @@ function ensureWindow(forceRaise = false): BrowserWindow | null {
   return mainWindow;
 }
 
+// The notch is a small always-on-top strip that idles most of the day, and the
+// GPU process alone held ~90MB of private memory to composite it. Software
+// compositing draws the same transparent, shaped window for a fraction of that.
+app.disableHardwareAcceleration();
+
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) {
   app.quit();
@@ -796,14 +859,13 @@ if (!singleInstance) {
       savePreferences();
     }
     folded = preferences.folded;
+    claudeService.setFolded(folded);
+    codexService.setFolded(folded);
     expanded = preferences.expanded;
     // Always present, so quitting is never a one-way door.
     ensureLauncherShortcuts();
     // Lets a session hook decide in microseconds whether the notch is already up.
-    writeRuntimeMarker(runtimeMarkerPath(localAppDataRoot()), {
-      pid: process.pid,
-      startedAt: Date.now(),
-    });
+    startMarkerHeartbeat(Date.now());
     if (preferences.launchAtLogin) configureLoginLaunch();
     else clearLoginLaunch();
     mainWindow = createWindow();
@@ -831,6 +893,13 @@ if (!singleInstance) {
     agentSnapshots.set("claude", claudeService.snapshot());
     codexService.start();
     claudeService.start();
+    instructionController.startUsageTelemetry();
+    // Snapshots are pushed only on change, but a stall notice fires once enough
+    // quiet time has passed — which is exactly when nothing changes.
+    setInterval(() => {
+      notifier?.handle(codexService.snapshot());
+      notifier?.handle(claudeService.snapshot());
+    }, NOTIFIER_RECHECK_MS).unref();
     // Quiet by design: it downloads in the background and installs on quit.
     updater = startUpdater(app.isPackaged, (message) => console.info("Codex Notch update", message));
     startWindowGuard();
@@ -908,6 +977,7 @@ if (!singleInstance) {
     quitting = true;
     updater?.dispose();
     updater = null;
+    stopMarkerHeartbeat();
     clearRuntimeMarker(runtimeMarkerPath(localAppDataRoot()));
     stopWindowGuard();
     stopClaudeQueueWatch();
