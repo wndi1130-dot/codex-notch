@@ -22,22 +22,25 @@ const STALE_MS = 45000;           // core heartbeat is 15 s; three missed means 
 // counts had before (measured: Claude, worker, OpenAI + Pro, Gemini each with their numbers).
 // fold/pill/set are minimums since 2026-11-26: the window grows to what the bar shows (user 「지금
 // 간격이 이렇다 설정다시해줘」 — five identical 「워커」 chips were squeezed into a fixed 480).
-const WIDTH = { mini: 66, fold: 280, pill: 480, map: 1120, set: 780 };
+// map 1120 → 1360 (2026-12-23): the worker table and the parallel runs stand beside the map.
+const WIDTH = { mini: 66, fold: 280, pill: 480, map: 1360, set: 780 };
 
 /* ---------- settings: what the bar shows (kept in the window's own storage) ---------- */
 const PREF_KEY = 'relay.prefs';
-const PREF0 = { hide: [], spacing: 'normal', wname: 'name', theme: 'auto', opacity: 100, aliases: {}, compact: false, grid: false, quiet: false, list: false };
+const PREF0 = { hide: [], spacing: 'normal', wname: 'name', theme: 'dark', opacity: 100, aliases: {}, compact: false, grid: false, quiet: false, list: false, look: 2 };
 function loadPrefs() {
   try {
     const p = JSON.parse(store.get(PREF_KEY) || '{}');
     const op = Number(p.opacity);
     return {
+      look: 2,
       aliases: p.aliases && typeof p.aliases === 'object' && !Array.isArray(p.aliases) ? p.aliases : {},
       compact: p.compact === true, grid: p.grid === true, quiet: p.quiet === true, list: p.list === true,
       hide: Array.isArray(p.hide) ? p.hide.filter(k => typeof k === 'string') : [],
       spacing: ['tight', 'normal', 'wide'].includes(p.spacing) ? p.spacing : PREF0.spacing,
       wname: ['name', 'tag'].includes(p.wname) ? p.wname : PREF0.wname,
-      theme: ['auto', 'dark', 'light'].includes(p.theme) ? p.theme : PREF0.theme,
+      // The dark look became the default on 2026-12-23: settings saved before it with 「자동」 move over once.
+      theme: ['auto', 'dark', 'light'].includes(p.theme) && !(p.theme === 'auto' && p.look !== 2) ? p.theme : PREF0.theme,
       opacity: Number.isFinite(op) ? clamp(Math.round(op / 5) * 5, 65, 100) : PREF0.opacity,
     };
   } catch { return { ...PREF0, hide: [] }; }
@@ -58,9 +61,12 @@ function markSVG(kind, size = 14, extra = '') {
     case 'openai': return o + `<g fill="none" stroke="var(--openai)" stroke-width="2"><ellipse cx="12" cy="12" rx="9" ry="4.2"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(60 12 12)"/><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(120 12 12)"/></g></svg>`;
     case 'google': return o + `<path fill="var(--google)" d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.9 4.9-10.5 10.5C11.4 16.9 7.1 12.6 1.5 12 7.1 11.4 11.4 7.1 12 1.5z"/></svg>`;
     case 'gweb': return o + `<path fill="none" stroke="var(--google)" stroke-width="2" stroke-linejoin="round" d="M12 3c.5 4.6 4.4 8.5 9 9-4.6.5-8.5 4.4-9 9-.5-4.6-4.4-8.5-9-9 4.6-.5 8.5-4.4 9-9z"/></svg>`;
-    case 'deepseek': return o + `<g transform="translate(-.5 -.5)"><path fill="var(--deepseek)" d="M2.5 13c0-4 3.8-7 8.5-7 3.3 0 5.7 1.4 6.9 3.6L21.5 7l-.7 4.8 1.7 2.6-3.6-.3C17.6 17 14.8 19 11 19c-4.7 0-8.5-2.6-8.5-6z"/><circle cx="7.6" cy="11.6" r="1.3" fill="var(--panel)"/></g></svg>`;
+    case 'ds': case 'deepseek': return o + `<g transform="translate(-.5 -.5)"><path fill="var(--deepseek)" d="M2.5 13c0-4 3.8-7 8.5-7 3.3 0 5.7 1.4 6.9 3.6L21.5 7l-.7 4.8 1.7 2.6-3.6-.3C17.6 17 14.8 19 11 19c-4.7 0-8.5-2.6-8.5-6z"/><circle cx="7.6" cy="11.6" r="1.3" fill="var(--panel)"/></g></svg>`;
     case 'ais': return o + '<path d="M11 2a11 11 0 0 0 10 10 11 11 0 0 0-10 10A11 11 0 0 0 1 12 11 11 0 0 0 11 2Z" fill="none" stroke="var(--ais)" stroke-width="2"/><path d="M19 1v6M16 4h6" stroke="var(--ais)" stroke-linecap="round" stroke-width="1.6"/></svg>';
     case 'cos': return o + `<rect x="3" y="5.5" width="18" height="13" rx="2.5" fill="none" stroke="var(--cos)" stroke-width="2"/><path d="M4 7.5l8 6 8-6" fill="none" stroke="var(--cos)" stroke-width="2" stroke-linejoin="round"/></svg>`;
+    case 'api': return o + '<g fill="none" stroke="var(--api)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13.5 4.5l-3 15"/></g></svg>';
+    case 'vertex': return o + '<g fill="none" stroke="var(--google)" stroke-width="2" stroke-linejoin="round"><path d="M4 5l8 14 8-14"/><path d="M9.5 5l2.5 5 2.5-5"/></g></svg>';
+    case 'dot': return o + '<g fill="var(--dot)"><circle cx="12" cy="12" r="4.6"/></g><circle cx="12" cy="12" r="9.2" fill="none" stroke="var(--dot)" stroke-width="1.7" stroke-dasharray="3 4"/></svg>';
     case 'past': return o + '<g fill="none" stroke="var(--muted)" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></g></svg>';
     case 'unknown': return o + `<g fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.6 2.6 0 1 1 3.4 2.5c-.6.2-.9.7-.9 1.3v.7"/><circle cx="12" cy="17" r=".6" fill="var(--muted)"/></g></svg>`;
     default: return o + `<g fill="none" stroke="var(--muted)" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="18" r="2.6"/><path d="M6 8.6v3.4a4 4 0 0 0 4 4h5.4"/></g></svg>`;
@@ -85,19 +91,22 @@ const icon = (k, s = 14, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24"
 
 /* ---------- vocabulary ---------- */
 const LANES = {
-  subagent: { label: '하위 에이전트', mk: 'sub', color: 'muted' },
+  subagent: { label: '하위 에이전트', mk: 'sub', color: 'sub' },
   claude_worker: { label: 'Claude 워커', mk: 'claude', color: 'claude' },
   codex_worker: { label: 'Codex 워커', mk: 'openai', color: 'openai' },
   cos_web_gpt: { label: 'COS 웹 GPT', mk: 'cos', color: 'cos' },
   ais: { label: 'AI Studio', mk: 'ais', color: 'ais' },
   antigravity: { label: '안티그래비티', mk: 'google', color: 'google' },
   web_gemini: { label: '웹 제미나이', mk: 'gweb', color: 'google' },
-  deepseek_worker: { label: 'DeepSeek 워커', mk: 'deepseek', color: 'deepseek' },
+  deepseek_worker: { label: '딥시크', mk: 'deepseek', color: 'deepseek' },
+  openai_api: { label: 'OpenAI API', mk: 'api', color: 'api' },
+  dot_worker: { label: '개인 닷', mk: 'dot', color: 'dot' },
+  vertex: { label: '버텍스', mk: 'vertex', color: 'google' },
   other: { label: '기타', mk: 'sub', color: 'muted' },
 };
 
 const VENDOR = { claude: { name: 'Claude', sub: '' }, openai: { name: 'OpenAI', sub: 'Codex' }, google: { name: 'Gemini', sub: '안티그래비티·웹' } };
-const destMark = d => d.lane === 'ais' ? 'ais' : d.lane === 'cos_web_gpt' ? 'cos' : d.lane === 'web_gemini' ? 'gweb' : d.lane === 'deepseek_worker' ? 'deepseek' : (d.vendor || 'sub');
+const destMark = d => d.lane === 'ais' ? 'ais' : d.lane === 'cos_web_gpt' ? 'cos' : d.lane === 'web_gemini' ? 'gweb' : ({ deepseek_worker: 'deepseek', openai_api: 'api', dot_worker: 'dot', vertex: 'vertex' })[d.lane] || d.vendor || 'sub';
 const origins = window.createOrigins({store,lanes:LANES});
 let observed;
 function linkDisplay(job,id) {
@@ -229,8 +238,14 @@ function receive(state) {
   if (stale()) flow.pause();
   observed = channels.attach(state,Date.now()); S = origins.project(observed); lastMono = performance.now();
   if (demo && !wcache) { loadWorkers(true); return; }
-  render();
+  const wait = holdUntil - performance.now();
+  if (wait <= 0 || card.dataset.mode === 'mini' || pendingMorph) { render(); if (!warmed) (window.requestIdleCallback || setTimeout)(warm, { timeout: 700 }); return; }
+  clearTimeout(heldRender);
+  heldRender = setTimeout(render, wait);
 }
+/* Drawing new numbers takes a few frames' time; done in the middle of a move it shows as a hitch. */
+let holdUntil = 0, heldRender = 0;
+function hold(ms) { if (!reduced) holdUntil = Math.max(holdUntil, performance.now() + ms); }
 
 /* ---------- header mini rings ---------- */
 const C1 = 2 * Math.PI * 5.5;
@@ -319,13 +334,14 @@ function renderMini() {
   if (o && shown('openai')) openai.push(miniRing(o, VENDOR.openai.name, false));
   if (shown('pro')) openai.push(proChip(S.pro));
   if (shown('cos')) openai.push(channels.chip('cos',S,stale()));
+  const direct = shown('ds') ? [channels.chip('ds',S,stale())] : [];
   if (g && shown('agy')) {
     const who = S.gemini && S.gemini.agy_signed_out ? ' · 로그아웃 상태' : S.gemini && S.gemini.agy ? ` · ${S.gemini.agy}` : '';
     gemini.push(miniRing({ ...g, windows: (g.windows || []).filter(w => !isWeb(w)) }, `안티그래비티${who}`, false));
   }
   if (shown('ais')) gemini.push(channels.chip('ais',S,stale()));
   if (g && shown('web')) gemini.push(webChip(g, now));
-  const html = [claude, openai, gemini].map(x => x.filter(Boolean).join('')).filter(Boolean).map(h => `<span class="mgrp">${h}</span>`).join('<i class="msep" aria-hidden="true"></i>');
+  const html = [claude, openai, gemini, direct].map(x => x.filter(Boolean).join('')).filter(Boolean).map(h => `<span class="mgrp">${h}</span>`).join('<i class="msep" aria-hidden="true"></i>');
   if (box._html !== html) { box._html = html; box.innerHTML = html; edgeFade(); }
 }
 
@@ -518,9 +534,19 @@ function rollTo(st, line, first) {
   st.roll.append(n);
   if (old) { old.classList.add('out'); setTimeout(() => old.remove(), 450); }
   const apply = () => { n.classList.remove('in'); st.act.style.width = n.offsetWidth + 'px'; };
+  if (first && firstLines) { firstLines.push([st, n]); return; }
   if (first || reduced) { st.act.style.transition = 'none'; apply(); requestAnimationFrame(() => { st.act.style.transition = ''; }); } else requestAnimationFrame(apply);
 }
+let firstLines = null;
+function settleFirstLines() {
+  const lines = firstLines; firstLines = null;
+  for (const [st, n] of lines) { st.act.style.transition = 'none'; n.classList.remove('in'); }
+  const widths = lines.map(([, n]) => n.offsetWidth);
+  lines.forEach(([st], i) => { st.act.style.width = widths[i] + 'px'; });
+  if (lines.length) requestAnimationFrame(() => { for (const [st] of lines) st.act.style.transition = ''; });
+}
 function renderPills(now) {
+  firstLines = [];
   const by = groupDispatches();
   const { list, hidden } = shownLeads(by);
   const root = $('#leads'), keep = new Set();
@@ -568,6 +594,7 @@ function renderPills(now) {
     renderThread(st, (by.get(l.id) || []), now);
   });
   for (const [id, st] of pillEls) if (!keep.has(id)) { st.w.remove(); pillEls.delete(id); }
+  settleFirstLines();
   $('#more').hidden = hidden <= 0;
   $('#more').textContent = hidden > 0 ? `그 외 세션 ${hidden}개는 쉬는 중` : '';
   $('#empty').hidden = list.length > 0;
@@ -626,16 +653,19 @@ const dispatchVersion = () => ordered().map(a => (a.excluded ? '-' : '+') + a.na
 const channels = window.createChannelView({root:$('#channel-view'),esc,mark:markSVG,showTarget,formatTime:fmt,origins,linkDisplay});
 const flow = window.createRelayFlow({
   root: $('#mapmode'), esc, markSVG, destMark, lanes: LANES, leadLine, leadMeta,
-  age: (time,now) => fmt(now - time), select: key => selectItem(selection === key ? '' : key)
+  age: (time,now) => fmt(now - time), select: key => selectItem(selection === key ? '' : key),
+  // A swarm sends as many lights down its link as it has tasks moving.
+  load: d => { const r = S.fleet?.runs?.find(r => r.id === d.id); return Math.max(1, r ? r.tasks.filter(t => t.state === 'running').length : 1); }
 });
+const deck = window.createDeck({ root: $('#mapmode'), esc, markSVG, icon, lanes: LANES, destMark, fmt, leadLine, profile: name => profile(name),
+  pair, pct, pctText, span, lv, isReduced: () => reduced, focusLane: key => flow.focusLane(key), open: key => showTarget(key), openLead: id => selectItem('lead:' + id),
+  pickLane: key => { const tab = { deepseek_worker: 'ds', cos_web_gpt: 'cos', ais: 'ais', openai_api: 'api', dot_worker: 'api', vertex: 'api' }[key];
+    if (tab) openView(tab); else if (flow.hasLane(key)) selectItem('lane:' + key); } });
 function selectItem(key) {
   const prev = selection;
   selection = key;
-  if (key && key!==prev && !reduced) {
-    const panel=$('#inspector');
-    panel.getAnimations().filter(a=>a.id==='change-subject').forEach(a=>a.cancel());
-    panel.animate([{opacity:.4,translate:'6px 0'},{opacity:1,translate:'0 0'}],{id:'change-subject',duration:190,easing:'cubic-bezier(.2,.8,.25,1)'});
-  }
+  // Another picture is simply there: dimming it first, however short, reads as a blink.
+  hold(180);
   wconfirm = null; bconfirm = null;
   controlSignature = historySignature = '';
   $('#flow-msg').hidden = true;
@@ -677,6 +707,7 @@ function renderFlow(now) {
   const historyOpen=channels.isChannel(flowFilter);
   $('#channel-view').hidden=!historyOpen;
   $('.flow-body').hidden=historyOpen;
+  deck.paint(S, { now, stale: stale(), selected: selection, history: historyOpen });
   $('.flow-toolbar h1').textContent=historyOpen?'작업 기록':'작업 흐름';
   if (!$('#quota').hidden) renderQuota(now);
   if (historyOpen) {
@@ -688,6 +719,7 @@ function renderFlow(now) {
   flow.render({list,dispatches:S.dispatches,accounts,meters:S.meters || [],selected:selection,filter:flowFilter,stale:stale(),compact:prefs.compact,now});
   const panel = $('#inspector');
   panel.hidden = !selection;
+  $('#rail').hidden = !!selection;
   if (!selection) return;
   const cut = selection.indexOf(':'), type = selection.slice(0,cut), id = selection.slice(cut+1);
   const lead = type === 'lead' ? list.find(l=>l.id===id) : null;
@@ -767,8 +799,12 @@ $('#show-usage').addEventListener('click',()=>{
   const quota=$('#quota');
   if (quotaAnim) { quotaAnim.cancel(); quotaAnim = null; }
   if (quota.hidden) {
+    // It drops over the map instead of pushing it down: nothing else on screen moves.
+    const hero = $('.hero');
+    quota.style.top = hero.offsetTop + hero.offsetHeight + 4 + 'px';
     quota.hidden = false;
     $('#show-usage').setAttribute('aria-expanded','true');
+    hold(200);
     render();
     return;
   }
@@ -779,9 +815,9 @@ $('#show-usage').addEventListener('click',()=>{
     return;
   }
   quotaAnim = quota.animate([
-    { clipPath: 'inset(0 0 0% 0 round 10px)', opacity: 1, transform: 'none' },
-    { clipPath: 'inset(0 0 100% 0 round 10px)', opacity: 0.12, transform: 'translateY(-6px)' }
-  ], { id: 'quota-close', duration: 210, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' });
+    { opacity: 1, transform: 'none' },
+    { opacity: 0, transform: 'translateY(-6px)' }
+  ], { id: 'quota-close', duration: 110, easing: 'ease-out', fill: 'forwards' });
   const done = () => {
     if (!quotaAnim) return;
     const anim = quotaAnim; quotaAnim = null;
@@ -835,7 +871,7 @@ function tickClock() {
       for (const c of st2.chips.values()) if (c.d && c.d.state === 'running') { const ct = c.cs.querySelector('.ct'); if (ct) ct.textContent = fmt(now - c.d.started_at); }
     }
   } else if (mode === 'map') {
-    for (const clock of document.querySelectorAll('#canvas [data-since],#channel-view [data-since]')) {
+    for (const clock of document.querySelectorAll('#canvas [data-since],#channel-view [data-since],#rail [data-since],#inspect-fleet [data-since]')) {
       const time = fmt(now-Number(clock.dataset.since)); if (clock.textContent!==time) clock.textContent=time;
     }
     if (st !== tickClock.wasStale) { tickClock.wasStale = st; renderFlow(now); }
@@ -916,7 +952,7 @@ function barItems() {
   const items = [{ k: 'claude', label: 'Claude 본 계정' }];
   const names = wcache ? ordered().map(a=>a.name) : (S?.worker_accounts || []).map(a=>a.account_key);
   for (const n of names) items.push({ k: 'cw:' + n, label: `워커 · ${n}`, worker: true });
-  items.push({ k: 'openai', label: 'OpenAI(코덱스)' }, { k: 'pro', label: '웹 Pro 횟수' }, { k: 'cos', label: '웹 ChatGPT(COS)' }, { k: 'agy', label: '안티그래비티' }, { k: 'ais', label: 'AI 스튜디오(AIS)' }, { k: 'web', label: '웹 제미나이' }, { k: 'counts', label: '일하는 세션 개수' });
+  items.push({ k: 'openai', label: 'OpenAI(코덱스)' }, { k: 'pro', label: '웹 Pro 횟수' }, { k: 'cos', label: '웹 ChatGPT(COS)' }, { k: 'agy', label: '안티그래비티' }, { k: 'ais', label: 'AI 스튜디오(AIS)' }, { k: 'web', label: '웹 제미나이' }, { k: 'ds', label: '딥시크' }, { k: 'counts', label: '일하는 세션 개수' });
   return items;
 }
 function workerUsageSig() {
@@ -1327,6 +1363,10 @@ function barNeed() {
   return Math.ceil(w + parseFloat(c.paddingLeft) + parseFloat(c.paddingRight) + 2);
 }
 /* ---------- Apple-inspired Dynamic Island surface morphs & liquid closing ---------- */
+const surface = mode => $({ map: '#mapmode', pill: '#pillmode', set: '#setmode' }[mode] || '#none');
+/* While the panel is open its window only grows. A window that changes size with every press shows an
+   empty or shifted picture for a moment. */
+let openW = 0, openH = 0;
 let pendingMorph = null, morphTimer = 0;
 let retractState = null, retractTimer = 0;
 function clearMorph() {
@@ -1334,7 +1374,7 @@ function clearMorph() {
   morphTimer = 0;
   pendingMorph = null;
   delete card.dataset.morph;
-  for (const a of card.getAnimations()) if (a.id === 'mode-morph') a.cancel();
+  for (const n of [card, surface('map'), surface('pill'), surface('set')]) for (const a of n.getAnimations()) if (a.id === 'mode-morph') a.cancel();
   for (const k of card.querySelectorAll('#bar > *, #handle')) {
     for (const a of k.getAnimations()) if (a.id === 'head-arrive' || a.id === 'handle-settle') a.cancel();
   }
@@ -1383,42 +1423,15 @@ function startRetract(prev, mode, focus) {
         { opacity: 0, transform: 'translateY(-2px)' }
       ], { id: 'head-leave', duration: 140, easing: 'ease-out', fill: 'forwards' }));
     }
-  } else if (mode === 'mini') {
-    duration = 310;
-    const xPct = Math.min(46, Math.max(28, Math.round((1 - WIDTH.mini / curW) * 50)));
-    const yPct = Math.min(96, Math.max(55, Math.round((1 - 16 / curH) * 100)));
-    anims.push(card.animate([
-      { clipPath: `inset(0 0% 0% 0% round 0 0 ${rFrom} ${rFrom})`, opacity: 1, transform: 'none' },
-      { clipPath: `inset(0 ${xPct}% ${yPct}% ${xPct}% round 0 0 10px 10px)`, opacity: 0.74, transform: 'translateY(-4px) scale(.97)' }
-    ], { id: 'mode-retract', duration, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }));
-    const body = $(prev === 'map' ? '#mapmode' : prev === 'pill' ? '#pillmode' : '#setmode');
-    if (body && !body.hidden) {
-      anims.push(body.animate([
-        { opacity: 1, transform: 'none' },
-        { opacity: 0.08, transform: 'translateY(-12px) scale(.985)' }
-      ], { id: 'body-leave', duration: 220, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }));
-    }
-    for (const k of card.querySelectorAll('#bar > *')) {
-      if (k.hidden || getComputedStyle(k).display === 'none') continue;
-      anims.push(k.animate([
-        { opacity: 1, transform: 'none' },
-        { opacity: 0, transform: 'translateY(-2px)' }
-      ], { id: 'head-leave', duration: 155, easing: 'ease-out', fill: 'forwards' }));
-    }
   } else {
-    duration = 290;
-    const yPct = Math.min(94, Math.max(35, Math.round((1 - 36 / Math.max(40, curH)) * 100)));
-    const xPct = curW > 900 ? 11 : curW > 650 ? 4 : 0;
-    anims.push(card.animate([
-      { clipPath: `inset(0 0% 0% 0% round 0 0 ${rFrom} ${rFrom})`, transform: 'none' },
-      { clipPath: `inset(0 ${xPct}% ${yPct}% ${xPct}% round 0 0 14px 14px)`, transform: 'translateY(-2px) scale(.992)' }
-    ], { id: 'mode-retract', duration, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }));
-    const body = $(prev === 'map' ? '#mapmode' : prev === 'pill' ? '#pillmode' : '#setmode');
-    if (body && !body.hidden) {
-      anims.push(body.animate([
-        { opacity: 1, transform: 'none' },
-        { opacity: 0.1, transform: 'translateY(-10px) scale(.99)' }
-      ], { id: 'body-leave', duration: 215, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'forwards' }));
+    // Only what is under the bar moves: the button just pressed must not sway with it. Opacity and a
+    // small shift cost no redrawing, which a changing clip or scale does on every frame.
+    duration = mode === 'mini' ? 130 : 110;
+    const body = surface(prev);
+    if (body && !body.hidden) anims.push(body.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-6px)' }], { id: 'mode-retract', duration, easing: 'ease-out', fill: 'forwards' }));
+    if (mode === 'mini') for (const k of card.querySelectorAll('#bar > *')) {
+      if (k.hidden || getComputedStyle(k).display === 'none') continue;
+      anims.push(k.animate([{ opacity: 1 }, { opacity: 0 }], { id: 'head-leave', duration, easing: 'ease-out', fill: 'forwards' }));
     }
   }
   const st = retractState = { from: prev, to: mode, focus, anims };
@@ -1439,7 +1452,7 @@ function stageMorph(prev, mode, fromRetract = false) {
   if (reduced || !prev || prev === mode) return;
   pendingMorph = { from: prev, to: mode, fromRetract };
   if (prev === 'mini' && mode === 'fold') card.dataset.morph = 'from-mini';
-  else if ((prev === 'fold' || prev === 'mini') && (mode === 'map' || mode === 'pill' || mode === 'set')) card.dataset.morph = 'expand';
+  else if (surface(mode) && !surface(prev)) card.dataset.morph = 'expand';
   else if (mode === 'mini') card.dataset.morph = fromRetract ? 'to-mini-dock' : 'to-mini';
   armMorphSafety();
 }
@@ -1463,13 +1476,8 @@ function commitMorph() {
         { opacity: 1, transform: 'none' }
       ], { id: 'head-arrive', duration: 240, delay: 65, easing: 'cubic-bezier(.32,.72,0,1)', fill: 'backwards' });
     }
-  } else if ((from === 'fold' || from === 'mini') && (to === 'map' || to === 'pill' || to === 'set')) {
-    const r = to === 'map' || to === 'set' ? '17px' : '16px';
-    const cut = Math.min(94, Math.max(35, Math.round((1 - 36 / Math.max(40, card.offsetHeight)) * 100)));
-    card.animate([
-      { clipPath: `inset(0 8% ${cut}% 8% round 0 0 ${r} ${r})`, transform: 'translateY(-6px) scale(.988)' },
-      { clipPath: `inset(0 0% 0% 0% round 0 0 ${r} ${r})`, transform: 'none' }
-    ], { id: 'mode-morph', duration: 380, easing: 'cubic-bezier(.32,.72,0,1)' });
+  } else if (surface(to)) {
+    if (!surface(from)) surface(to).animate([{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }], { id: 'mode-morph', duration: 180, easing: 'cubic-bezier(.2,.8,.25,1)' });
   } else if (to === 'mini') {
     const handle = $('#handle');
     if (handle && typeof handle.animate === 'function') {
@@ -1482,19 +1490,6 @@ function commitMorph() {
         { opacity: 1, transform: 'none' }
       ], { id: 'handle-settle', duration: fromRetract ? 175 : 260, easing: 'cubic-bezier(.22,1.08,.36,1)' });
     }
-  } else if (to === 'fold' && (from === 'map' || from === 'pill' || from === 'set')) {
-    card.animate(fromRetract ? [
-      { transform: 'translateY(-1.5px) scaleY(.97)' },
-      { transform: 'none' }
-    ] : [
-      { transform: 'translateY(4px) scaleY(1.06)' },
-      { transform: 'none' }
-    ], { id: 'mode-morph', duration: fromRetract ? 175 : 280, easing: 'cubic-bezier(.22,1.08,.36,1)' });
-  } else {
-    card.animate([
-      { opacity: 0.86, transform: 'translateY(-4px) scale(.994)' },
-      { opacity: 1, transform: 'none' }
-    ], { id: 'mode-morph', duration: 240, easing: 'cubic-bezier(.32,.72,0,1)' });
   }
 }
 
@@ -1540,10 +1535,16 @@ function fit() {
     const mode = card.dataset.mode;
     const base = WIDTH[mode] || WIDTH.pill;
     const maxw = Math.min(1400, Math.max(260,(screen.availWidth || 1400) - 16));
-    const w = mode === 'mini' ? base : Math.min(maxw, mode === 'map' || mode === 'set' ? base : Math.max(base,barNeed()));
+    const open = !!surface(mode);
+    let w = mode === 'mini' ? base : Math.min(maxw, mode === 'map' || mode === 'set' ? base : Math.max(base,barNeed()));
+    if (open) openW = w = Math.min(maxw, Math.max(w, openW)); else openW = openH = 0;
+    const least = open && openH ? Math.min(openH, parseFloat(maxh)) + 'px' : '';
+    if (card.style.minHeight !== least) card.style.minHeight = least;
+    card.toggleAttribute('data-sized', !!least);
     if (document.body.style.width !== w + 'px') document.body.style.width = w + 'px';
     const morphing = !!(pendingMorph || card.dataset.morph || card.getAnimations().some(a => a.id === 'mode-morph'));
     const h = morphing ? card.offsetHeight : Math.ceil(card.getBoundingClientRect().height);
+    if (open && h > openH) openH = h;
     const key = w + 'x' + h;
     if (key === lastSize && !inFlightSize) { if (pendingMorph && !card.dataset.waiting) requestAnimationFrame(commitMorph); return; }
     if (!tauri) { lastSize = key; if (pendingMorph) requestAnimationFrame(commitMorph); return; }
@@ -1551,6 +1552,32 @@ function fit() {
     desiredSize = { w, h, key, collapsed: mode === 'mini' };
     pumpResize();
   });
+}
+/* The first opening has to build and measure the whole panel, which stops the window for almost half a
+   second. That is done once while the bar stands idle, out of sight. */
+let warmed = false;
+function warm() {
+  if (warmed || !S || document.hidden || card.dataset.mode !== 'fold' || retractState || pendingMorph) return;
+  warmed = true;
+  const box = $('#mapmode');
+  box.classList.add('warming');
+  box.hidden = false;
+  try { renderFlow(Date.now()); void box.offsetHeight; }
+  finally { flow.pause(); deck.rest(); box.hidden = true; box.classList.remove('warming'); }
+}
+/* Emptying the program's memory makes the next opening read it all back in, from disk when memory is
+   short: only once the window has been put away for five minutes. */
+let trimTimer = 0;
+function trimLater() {
+  clearTimeout(trimTimer);
+  trimTimer = setTimeout(() => { if (tauri && card.dataset.mode === 'mini') tauri.core.invoke('trim_memory').catch(() => {}); }, 300000);
+}
+/* The lines and nodes arrive only when the panel opens, not on every press inside it. */
+let arriveTimer = 0;
+function arrive(on) {
+  clearTimeout(arriveTimer);
+  card.toggleAttribute('data-arrive', on);
+  if (on) arriveTimer = setTimeout(() => card.removeAttribute('data-arrive'), 1100);
 }
 /* mini: only a small handle · fold: the bar alone · pill: sessions under it · map: the dispatch map ·
    set: settings (the gear; it goes back where it was opened from) */
@@ -1570,9 +1597,11 @@ function setMode(mode, focus, opts) {
   }
   initializedMode = true;
   if (quotaAnim) { quotaAnim.cancel(); quotaAnim = null; }
-  if (mode!=='map') flow.pause();
+  if (mode!=='map') { flow.pause(); deck.rest(); }
   if (mode === 'set' && prev !== 'set') beforeSet = prev === 'mini' || !prev ? 'fold' : prev;
   card.dataset.mode = mode;
+  arrive(mode === 'map' && (!prev || prev === 'fold' || prev === 'mini'));
+  hold(260);
   stageMorph(prev, mode, !!opts?.fromRetract);
   $('#pillmode').hidden = mode !== 'pill';
   $('#mapmode').hidden = mode !== 'map';
@@ -1584,13 +1613,14 @@ function setMode(mode, focus, opts) {
   const gear = $('#gear'); gear.setAttribute('aria-expanded', String(mode === 'set')); gear.title = mode === 'set' ? '설정 닫기' : (hostSettings && hostSettings.alert && hostSettings.alert.muted ? '설정 (알림 음소거됨)' : '설정');
   if (prev !== mode) { wconfirm = null; bconfirm = null; $('#flow-msg').hidden = true; }
   if (focus !== undefined) { selection = 'lead:'+focus; flowFilter = 'all'; }
+  if (mode === 'map') warmed = true;
   if (mode === 'map' && prev !== 'map') loadWorkers(false);
   if (mode === 'fold' || mode === 'mini') {
     selection = ''; flowFilter='all'; $('#quota').hidden=true; $('#show-usage').setAttribute('aria-expanded','false');
   }
   // Settings are a passing visit: a restart opens where the user was before them.
   if (mode !== 'set') store.set('relay.mode', mode === 'mini' ? 'fold' : mode);
-  document.body.style.width = WIDTH[mode] + 'px';
+  document.body.style.width = Math.max(WIDTH[mode], surface(mode) ? openW : 0) + 'px';
   lastSize = ''; desiredSize = null;
   if (mode === 'set') {
     say(''); wconfirm = null; bconfirm = null; setSettingsSig = ''; lastWorkersRaw = '';
@@ -1598,9 +1628,7 @@ function setMode(mode, focus, opts) {
     loadWorkers();
     loadHostAndPro(true);
   }
-  if (tauri && (mode === 'mini' || mode === 'fold') && prev !== mode) {
-    tauri.core.invoke('trim_memory').catch(() => {});
-  }
+  if (tauri && mode === 'mini') trimLater(); else clearTimeout(trimTimer);
   if (tauri && mode === 'mini') {
     suspendReads();
     delete card.dataset.waiting;

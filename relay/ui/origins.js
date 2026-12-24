@@ -37,13 +37,19 @@ window.createOrigins = ({store,lanes}) => {
       }
       const reason=d.from_hint?.replace(/ 폴더 세션 (\d+)개 중 하나$/, ' · 같은 폴더에 세션 $1개') ||
         (d.state==='queued' ? '대기 중 · 요청 세션 기록 없음' : '요청 기록에 세션 ID 없음');
-      const service=lanes[d.lane]?.label || (d.channel==='cos'?'COS':'AIS');
-      return {id:'unlinked:'+d.id,title:service+' · '+stamp(d),model:reason,unlinked:true};
+      const service=lanes[d.lane]?.label || ({cos:'COS',ais:'AIS',ds:'딥시크',api:'API'})[d.channel];
+      return {id:'unlinked:'+d.id,title:service+' · '+stamp(d),model:reason,unlinked:true,service};
     }
-    const dispatches=s.dispatches.map(d=>{
-      const src=resolve(d);
+    const found=s.dispatches.map(resolve);
+    // Several jobs of one lane without a known sender share a row; each can still be linked on its own.
+    const loose=new Map();
+    s.dispatches.forEach((d,i)=>{ if (found[i].unlinked) loose.set(d.lane,(loose.get(d.lane) || 0)+1); });
+    const dispatches=s.dispatches.map((d,i)=>{
+      let src=found[i];
+      const n=src.unlinked ? loose.get(d.lane) : 0;
+      if (n>1) src={...src,id:'unlinked:'+d.lane,jobs:n};
       sources.set(d.id,src);
-      if (!leads.has(src.id)) extra.set(src.id,{...src,isOrigin:true,steps:[],state:'unknown',vendor:src.unlinked?'unknown':'past'});
+      if (!leads.has(src.id)) extra.set(src.id,{...src,...(n>1 ? {title:'요청 세션 미확인',model:src.service+' '+n+'건'} : {}),isOrigin:true,steps:[],state:'unknown',vendor:src.unlinked?'unknown':'past'});
       return {...d,from_lead:src.id,origin:src};
     });
     const history=(s.channels || []).map(r=>({...r,origin:sources.get(r.id) || resolve(r)}));

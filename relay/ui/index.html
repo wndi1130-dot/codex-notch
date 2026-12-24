@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="flow.css">
 <link rel="stylesheet" href="motion.css">
+<link rel="stylesheet" href="deck.css">
 </head>
 <body>
   <main class="card" id="card" data-mode="fold">
@@ -29,15 +30,31 @@
     </section>
 
     <section class="mapmode" id="mapmode" hidden>
+      <div class="hero" id="hero">
+      <div class="hero-now">
+        <span class="cap" id="flow-count"></span>
+        <div class="hero-line"><span class="odo" id="hero-num" role="img"></span><em id="hero-unit"></em></div>
+        <span class="cap" id="hero-sub"></span>
+      </div>
+      <figure class="hero-chart" id="hero-chart" aria-label="최근 12시간 동안 30분마다 시작한 작업 수">
+        <figcaption><span class="cap">최근 12시간</span><span class="cap peak-word"></span></figcaption>
+        <div class="bars"></div>
+        <div class="axis cap" aria-hidden="true"><span>12시간 전</span><span>6시간 전</span><span>지금</span></div>
+        <div class="tip" id="hero-tip" hidden></div>
+      </figure>
       <div class="flow-toolbar">
-        <h1>작업 흐름</h1><span id="flow-count"></span>
+        <h1>작업 흐름</h1>
         <div class="flow-views" role="group" aria-label="표시할 작업">
           <button data-filter="all" aria-pressed="true">전체</button><button data-filter="active" aria-pressed="false">진행 중</button><button data-filter="workers" aria-pressed="false">워커 배정</button>
+          <button data-filter="ds" aria-pressed="false" title="딥시크 스웜과 단독 작업 기록">딥시크</button>
           <button data-filter="cos" aria-pressed="false" title="COS 웹 ChatGPT 기록">COS</button>
           <button data-filter="ais" aria-pressed="false" title="AIS Google AI Studio 기록">AIS</button>
+          <button data-filter="api" aria-pressed="false" title="OpenAI API · 버텍스 · 개인 닷 기록">API</button>
           <span class="view-indicator" aria-hidden="true"></span>
         </div>
         <button id="show-usage" aria-expanded="false" aria-controls="quota">사용량</button>
+        <div class="hero-quota" id="hero-quota" aria-label="구독 사용량"></div>
+      </div>
       </div>
       <div class="quota" id="quota" hidden></div>
       <section class="channel-view" id="channel-view" aria-label="COS와 AIS 작업 기록" hidden></section>
@@ -52,9 +69,24 @@
             </div>
           </div>
         </div>
+        <aside class="rail" id="rail" aria-label="일꾼 현황">
+          <section class="pane routes-pane">
+            <header><h2>일꾼 통로</h2><span class="cap">비중</span><span class="cap">건수</span><span class="cap" title="끝난 작업의 가운데 값">걸린 시간</span><span class="cap">실패</span></header>
+            <div id="routes"></div>
+            <p class="pane-empty" id="routes-empty" hidden>최근 12시간 동안 맡긴 일이 없습니다.</p>
+          </section>
+          <section class="pane live-pane">
+            <header><h2>병렬 실행</h2><span class="cap" id="live-cap"></span></header>
+            <div id="live"></div>
+            <div class="pane-empty stack" id="live-empty" hidden>
+              <svg viewBox="0 0 120 104" width="120" height="104" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"><path class="p3" d="M60 62l40 20-40 20-40-20z"/><path class="p2" d="M60 44l40 20-40 20-40-20z"/><path class="p1" d="M60 26l40 20-40 20-40-20z"/><path class="p0" d="M60 8l40 20-40 20-40-20z"/></g></svg>
+              <strong>지금 맡긴 일이 없습니다</strong><span>세션이 일을 나눠 보내면 갈래와 단계가 여기에 펼쳐집니다.</span>
+            </div>
+          </section>
+        </aside>
         <aside id="inspector" aria-label="선택한 항목 상세" hidden>
           <header><strong id="subject"></strong><button type="button" id="close-info" aria-label="상세 닫기">×</button></header>
-          <div id="inspect-controls"></div><div id="history"></div>
+          <div id="inspect-controls"></div><div id="inspect-fleet" hidden></div><div id="history"></div>
         </aside>
       </div>
       <div id="flow-msg" role="status" hidden></div>
@@ -210,7 +242,9 @@
   </main>
   <script src="origins.js"></script>
   <script src="channels.js"></script>
+  <script src="comets.js"></script>
   <script src="flow.js"></script>
+  <script src="deck.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

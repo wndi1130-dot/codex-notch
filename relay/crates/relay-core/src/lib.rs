@@ -11,6 +11,7 @@ pub mod claude_worker;
 pub mod codex;
 pub mod engine;
 pub mod files;
+pub mod fleet;
 pub mod gemini;
 pub mod harness;
 pub mod pro;

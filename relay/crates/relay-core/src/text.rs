@@ -63,7 +63,7 @@ pub fn reset_epoch_after_bar(text: &str) -> Option<i64> {
     crate::time::epoch_to_ms(digits.parse::<f64>().ok()?)
 }
 
-fn title_case(word: &str) -> String {
+pub fn title_case(word: &str) -> String {
     let mut c = word.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),

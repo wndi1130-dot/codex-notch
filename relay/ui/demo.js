@@ -83,3 +83,43 @@ window.RELAY_DEMO = (now) => {
     ],
   };
 };
+
+/* A DeepSeek swarm whose tasks move through their steps, and the lanes' last 12 hours. */
+window.RELAY_DEMO_FLEET = (now) => {
+  const m = 60000, t = Math.floor(now / 2600), half = 30 * m;
+  const since = Math.floor(now / half) * half - 23 * half;
+  const names = [['a1', '수식 표 추출 · 1~12쪽'], ['a2', '표 머리말 정리'], ['b1', '회귀 시험 작성'], ['b2', '경계값 반례 찾기'], ['c1', '로그 1,204줄 대조'], ['c2', '용어 일치 확인'], ['d1', '문서 요약'], ['d2', '링크 점검']];
+  const flow = [['read', 'numbers.rs 읽기'], ['search', 'notes.md에서 찾기'], ['edit', 'table.rs 고치기'], ['test', 'cargo 실행'], ['edit', 'table.rs 고치기'], ['test', 'rg 실행']];
+  const cycle = t % 40;
+  const tasks = names.map(([id, label], i) => {
+    const begin = i * 2, end = begin + 9 + (i * 5) % 7;
+    const at = k => now - (cycle - begin - k) * 2600;
+    const state = cycle < begin ? 'waiting' : cycle < end ? 'running' : i === 5 ? 'failed' : 'done';
+    const n = Math.max(0, Math.min(cycle - begin + 1, end - begin));
+    const steps = Array.from({ length: n }, (_, k) => ({ kind: flow[(k + i) % 6][0], label: flow[(k + i) % 6][1], at: Math.round(at(k) / 1000) * 1000 })).slice(-5);
+    return { id, label, state, steps, turn: n || null, max_turns: 40, elapsed_ms: ['done', 'failed'].includes(state) ? (end - begin) * 2600 : null, tokens: state === 'done' ? 1800 + i * 410 : null, reason: state === 'failed' ? '시간 초과' : null };
+  });
+  const done = tasks.filter(x => x.state === 'done').length, failed = tasks.filter(x => x.state === 'failed').length;
+  const swarm = { id: 'ds-fast/demo', dest_key: 'ds:hive', swarm: true, title: '시험 문서 · 스웜', model: 'V4.1 Flash 1214', provider: 'Hive', writes: true, state: 'running', reason: null, started_at: now - (cycle + 1) * 2600, ended_at: null, max_turns: 40, total: names.length, done, failed, tokens: 1000 + done * 2600, tasks };
+  const single = { id: 'ds-fast/single', dest_key: 'ds:hive', swarm: false, title: 'proposal · 작업', model: 'V4.1 Flash 1214', provider: 'Hive', writes: false, state: 'running', reason: null, started_at: now - 74000, ended_at: null, max_turns: 60, total: null, done: 0, failed: 0, tokens: null,
+    tasks: [{ id: '', label: null, state: 'running', turn: 12, max_turns: 60, elapsed_ms: null, tokens: null, reason: null, steps: flow.slice(0, 3).map(([kind, label], i) => ({ kind, label, at: now - (now % 9000) - (3 - i) * 9000 })) }] };
+  const wave = (a, b, p) => Array.from({ length: 24 }, (_, i) => Math.max(0, Math.round(a + b * Math.sin(i / p + a))));
+  const lane = (lane, buckets, running, failed, p50_ms, tokens = null) => ({ lane, runs: buckets.reduce((x, y) => x + y, 0), running, failed, p50_ms, tokens, buckets });
+  return { runs: [swarm, single], since, bucket_ms: half, rev: t, lanes: [
+    lane('deepseek_worker', wave(6, 7, 2.1), 2, 11, 4200, 967036), lane('claude_worker', wave(2, 3, 3.2), 1, 3, 499000), lane('codex_worker', wave(1, 2, 2.7), 1, 1, 312000),
+    lane('web_gemini', wave(2, 3, 1.7), 1, 9, 188000), lane('cos_web_gpt', wave(1, 2, 4.1), 1, 2, 96000), lane('openai_api', wave(0, 1, 5), 0, 0, 136594, 4785), lane('vertex', wave(1, 2, 1.3), 0, 0, null),
+  ] };
+};
+{
+  const base = window.RELAY_DEMO;
+  window.RELAY_DEMO = now => {
+    const s = base(now), fleet = window.RELAY_DEMO_FLEET(now), dest = { key: 'ds:hive', label: 'DeepSeek · Hive', lane: 'deepseek_worker', vendor: null, provider: 'Hive' };
+    const [swarm, single] = fleet.runs;
+    const row = (r, from, task) => ({ id: r.id, from_lead: from, origin_cwd: null, lane: 'deepseek_worker', dest, model: r.model, effort: 'high', task, state: r.state, started_at: r.started_at, ended_at: null, reason: null, rerouted_from: null, tokens: r.tokens });
+    s.dispatches = [row(swarm, 'L1', swarm.title + ' 8갈래'), row(single, 'L3', single.title), ...s.dispatches.filter(d => d.id !== 'd1')];
+    s.channels = s.channels.concat([swarm, single].map(r => ({ channel: 'ds', id: r.id, model: r.model, node: 'Hive', title: r.title, state: 'running', started_at: r.started_at, ended_at: null })),
+      Array.from({ length: 34 }, (_, i) => ({ channel: 'ds', id: 'ds-fast/h' + i, model: i % 9 === 4 ? 'GLM 5.3 Flash' : i % 5 === 3 ? 'V4.1 Flash 1017' : 'V4.1 Flash 1214', node: i % 5 === 3 ? 'Superlinked' : 'Hive', title: ['digest · 스웜 20갈래', 'p1 · 작업', 'crosscheck · 작업'][i % 3], note: i % 7 === 2 ? '시간 초과' : undefined, state: i % 7 === 2 ? 'failed' : 'done', started_at: now - (6 + i * 19) * 60000, ended_at: now - (6 + i * 19) * 60000 + 3000 + (i * 7919) % 160000 })),
+      Array.from({ length: 9 }, (_, i) => ({ channel: 'api', id: 'api/' + i, model: i % 3 ? 'Gemini 3.8 Flash' : 'GPT-6.3 Astra', node: i % 3 ? 'Vertex' : 'OpenAI API', title: ['설계 검토', '내레이션', '그림 견본'][i % 3], state: 'done', started_at: now - (15 + i * 61) * 60000, ended_at: now - (15 + i * 61) * 60000 + 48000 })));
+    return { ...s, fleet };
+  };
+}

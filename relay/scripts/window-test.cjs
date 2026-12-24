@@ -137,9 +137,15 @@ async function check(browser) {
     document.getElementById('handle').click();
     window.release(JSON.parse(make(6,'delayed')));
   });
-  await page.waitForFunction(()=>document.getElementById('card').hasAttribute('data-waiting'),null,{timeout:1500});
-  assert.equal(await page.isVisible('#problems'),false);
-  await page.evaluate(()=>{window.fail=false});
+  // Steps that must come within a few milliseconds of each other run inside the page: from out here a busy
+  // machine can take longer than the app's own retry (200 ms) or closing move (130 ms).
+  const problemsShown = await page.evaluate(async()=>{
+    while (!document.getElementById('card').hasAttribute('data-waiting')) await new Promise(r=>setTimeout(r,5));
+    const shown = !!document.getElementById('problems').getClientRects().length;
+    window.fail=false;
+    return shown;
+  });
+  assert.equal(problemsShown,false);
   await wait('recovered');
   assert.equal(await page.isVisible('#problems'),true);
   await page.evaluate(()=>{window.ping()});
@@ -158,11 +164,15 @@ async function check(browser) {
   });
   await page.waitForTimeout(400);
   assert.equal(await page.evaluate(()=>stats.size.collapsed),false);
-  await page.evaluate(()=>{window.hold=false;window.fail=true;window.release(null)});
-  await page.waitForTimeout(80);
-  assert.equal(await page.evaluate(()=>stats.reads-window.startReads),0);
-  await page.waitForTimeout(750);
-  assert.equal(await page.evaluate(()=>stats.reads-window.startReads),2);
+  const rereads = await page.evaluate(async()=>{
+    const later = ms => new Promise(r=>setTimeout(r,ms));
+    window.hold=false;window.fail=true;window.release(null);
+    await later(80);
+    const soon = stats.reads-window.startReads;
+    await later(750);
+    return [soon,stats.reads-window.startReads];
+  });
+  assert.deepEqual(rereads,[0,2]);
   await page.evaluate(()=>{window.fail=false;document.getElementById('handle').click()});
   await wait('after-timeout');
   await page.evaluate(()=>{
@@ -195,8 +205,7 @@ async function check(browser) {
   assert.equal(motionCheck.badAria, false);
   assert.ok(motionCheck.height >= 28);
   // Smooth closing retraction: fold -> mini enters data-retract then completes cleanly to mini (66x16).
-  await page.click('#hide');
-  const midRetract = await page.evaluate(() => document.getElementById('card').dataset.retract);
+  const midRetract = await page.evaluate(() => { document.getElementById('hide').click(); return document.getElementById('card').dataset.retract; });
   assert.equal(midRetract, 'to-mini');
   await page.waitForFunction(() => document.getElementById('card').dataset.mode === 'mini' && !document.getElementById('card').hasAttribute('data-retract'), null, { timeout: 1500 });
   assert.equal(await page.evaluate(() => stats.size.collapsed), true);
@@ -210,9 +219,11 @@ async function check(browser) {
   assert.equal(await page.evaluate(() => document.getElementById('quota').hidden), false);
   await page.click('#show-usage');
   await page.waitForFunction(() => document.getElementById('quota').hidden === true, null, { timeout: 1500 });
-  await page.click('#hide');
-  await page.waitForTimeout(45);
-  await page.evaluate(() => { window.frame = make(12, 'interrupted'); hotkey(); });
+  await page.evaluate(async () => {
+    document.getElementById('hide').click();
+    await new Promise(r => setTimeout(r, 45));
+    window.frame = make(12, 'interrupted'); hotkey();
+  });
   await wait('interrupted');
   assert.equal(await page.getAttribute('#card', 'data-mode'), 'map');
   assert.equal(await page.evaluate(() => document.getElementById('card').hasAttribute('data-retract')), false);

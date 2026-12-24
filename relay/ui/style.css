@@ -1,10 +1,11 @@
 /* A notch fixed to the top centre of the screen: a small bar (folded) that opens into the session pills (A), and from a pill into the dispatch map (B). Dark-first, quiet surfaces, brand color only on marks and moving work. */
 :root{
-  --bg:#0d0e12; --panel:#15171c; --raise:#1d2027; --line:#2a2d36; --fg:#eceef2; --muted:#8e929d; --dim:#5d616c;
-  --live:#7fb0ff; --claude:#d97757; --openai:#33c193; --google:#6d9dff; --deepseek:#6b84ff; --cos:#b69dff;
-  --ok:#5fd68a; --warn:#f2b34a; --bad:#f06a6a;
-  --sans:"Segoe UI Variable Text","Segoe UI","Malgun Gothic",system-ui,sans-serif;
-  --mono:"Cascadia Mono","Consolas","Malgun Gothic",ui-monospace,monospace;
+  --bg:#141415; --panel:#0b0b0c; --raise:#232325; --line:#2a2a2c; --fg:#f4f4f2; --muted:#a09f9c; --dim:#807f7c;
+  --live:#7f97ff; --claude:#e06a42; --openai:#12a688; --google:#b8892b; --deepseek:#5577ff; --cos:#a874ee; --ais:#d9507c;
+  --api:#8fb3a8; --dot:#d6d5d0; --sub:#7d7c79;
+  --ok:#4cc47c; --warn:#f2b34a; --bad:#f0564f;
+  --sans:"Pretendard","Inter 18pt","Segoe UI Variable Text","Segoe UI","Malgun Gothic",system-ui,sans-serif;
+  --mono:"JetBrains Mono","DM Mono","Cascadia Mono","Consolas","Pretendard","Malgun Gothic",ui-monospace,monospace;
   --handle-fill:#111318; --handle-fill-hover:#1d2028; --handle-fill-active:#0b0c10;
   --handle-grad:linear-gradient(180deg,rgba(0,0,0,.32) 0%,rgba(255,255,255,.045) 100%);
   --handle-border:rgba(255,255,255,.13); --handle-border-hover:rgba(255,255,255,.24);
@@ -13,9 +14,10 @@
   color-scheme:dark;
 }
 :root[data-theme="light"]{
-  --bg:#f3f4f7; --panel:#ffffff; --raise:#eef0f4; --line:#dfe2e8; --fg:#14161b; --muted:#5b5f69; --dim:#969aa5;
-  --live:#2f6fe0; --claude:#c45f3d; --openai:#118a62; --google:#2f6fe0; --deepseek:#3f5de6; --cos:#7a5ad8;
-  --ok:#1d9a54; --warn:#b5770c; --bad:#d04242;
+  --bg:#ffffff; --panel:#eeedea; --raise:#e6e5e1; --line:#dcdbd6; --fg:#161615; --muted:#5e5d59; --dim:#7b7a75;
+  --live:#3558e0; --claude:#c4512b; --openai:#0a8a6e; --google:#94690f; --deepseek:#3558e0; --cos:#7a55d6; --ais:#c03a68;
+  --api:#4d7468; --dot:#4a4945; --sub:#7b7a75;
+  --ok:#1b8a4c; --warn:#a8690a; --bad:#cc3a34;
   --handle-fill:#f5f6fa; --handle-fill-hover:#eaedf4; --handle-fill-active:#e1e5ee;
   --handle-grad:linear-gradient(180deg,rgba(255,255,255,.94) 0%,rgba(232,235,243,.35) 100%);
   --handle-border:rgba(15,23,42,.13); --handle-border-hover:rgba(15,23,42,.24);
@@ -25,9 +27,10 @@
 }
 @media (prefers-color-scheme: light){
   :root:not([data-theme="dark"]){
-    --bg:#f3f4f7; --panel:#ffffff; --raise:#eef0f4; --line:#dfe2e8; --fg:#14161b; --muted:#5b5f69; --dim:#969aa5;
-    --live:#2f6fe0; --claude:#c45f3d; --openai:#118a62; --google:#2f6fe0; --deepseek:#3f5de6; --cos:#7a5ad8;
-    --ok:#1d9a54; --warn:#b5770c; --bad:#d04242;
+    --bg:#ffffff; --panel:#eeedea; --raise:#e6e5e1; --line:#dcdbd6; --fg:#161615; --muted:#5e5d59; --dim:#7b7a75;
+  --live:#3558e0; --claude:#c4512b; --openai:#0a8a6e; --google:#94690f; --deepseek:#3558e0; --cos:#7a55d6; --ais:#c03a68;
+  --api:#4d7468; --dot:#4a4945; --sub:#7b7a75;
+  --ok:#1b8a4c; --warn:#a8690a; --bad:#cc3a34;
     --handle-fill:#f5f6fa; --handle-fill-hover:#eaedf4; --handle-fill-active:#e1e5ee;
     --handle-grad:linear-gradient(180deg,rgba(255,255,255,.94) 0%,rgba(232,235,243,.35) 100%);
     --handle-border:rgba(15,23,42,.13); --handle-border-hover:rgba(15,23,42,.24);

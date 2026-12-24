@@ -331,6 +331,8 @@ impl AisReader {
                 ended_at: job.finished_ms.filter(|t| *t >= job.started_ms && *t <= now_ms.saturating_add(FUTURE_SLACK_MS)),
                 id: short(&job.id, 96),
                 model: short(job.model.as_deref().unwrap_or("모델 미확인"), 64),
+                title: None,
+                note: None,
                 node: None,
             });
         }

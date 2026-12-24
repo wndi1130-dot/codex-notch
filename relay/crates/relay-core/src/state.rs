@@ -155,6 +155,12 @@ pub enum Lane {
     ClaudeWorker,
     CodexWorker,
     DeepseekWorker,
+    /// OpenAI API calls made with `oai-sol`, paid from API credit, not from the Codex plan.
+    OpenaiApi,
+    /// Personal Dot (`dot-worker`).
+    DotWorker,
+    /// Vertex work, as the shared spending ledger records it.
+    Vertex,
     CosWebGpt,
     Antigravity,
     WebGemini,
@@ -273,6 +279,12 @@ pub struct ChannelEvent {
     pub id: String,
     pub model: String,
     pub node: Option<String>,
+    /// Folder or project the work belongs to; never a prompt or an answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Why it did not finish, in a few words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub state: &'static str,
     pub started_at: i64,
     pub ended_at: Option<i64>,
@@ -297,6 +309,8 @@ pub struct RelayState {
     pub leads: Vec<Lead>,
     pub dispatches: Vec<Dispatch>,
     pub meters: Vec<DestMeter>,
+    /// Parallel worker runs with their tasks, and every lane's last 12 hours.
+    pub fleet: crate::fleet::Fleet,
     pub updated_at: i64,
     /// Sources that could not be read this round, in plain words. Empty when all is well.
     pub problems: Vec<String>,

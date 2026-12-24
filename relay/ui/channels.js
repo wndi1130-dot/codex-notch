@@ -5,11 +5,12 @@ window.createChannelView = ({root, esc, mark, showTarget, formatTime, origins, l
   const kind = k => k === 'done' ? 'done' : ['running','queued'].includes(k) ? 'live' : 'issue';
   const clock = t => new Date(t).toTimeString().slice(0,8);
   const modelLabel = model => model.replace(/^gemini-([0-9.]+)-([a-z])/i,(_,v,l)=>'Gemini '+v+' '+l.toUpperCase());
-  const place = row => row.channel === 'ais' ? 'AI Studio' : row.node === 'oldlap' ? '구노트북' : row.node || '이 PC';
+  const place = row => row.channel === 'ais' ? 'AI Studio' : row.node === 'oldlap' ? '구노트북' : row.node || (row.channel === 'ds' ? '자동 선택' : '이 PC');
   const state = (row, stale) => stale && kind(row.state)==='live' ? 'unknown' : row.state;
-  const service = id => id === 'cos' ? 'COS' : 'AIS';
+  const META = {cos:['COS','웹 ChatGPT',12],ais:['AIS','Google AI Studio',24],ds:['딥시크','스웜과 단독 작업',12],api:['API','OpenAI API · 버텍스 · 닷',12]};
+  const service = id => META[id][0];
   const count = (rows,key) => rows.filter(r=>r.state===key).length;
-  const isChannel = id => id === 'cos' || id === 'ais';
+  const isChannel = id => id in META;
   let current='', model='', status='all', expanded='', signature='', snapshot=null;
   function chip(id,s,stale) {
     const rows = (s.channels || []).filter(r=>r.channel===id);
@@ -47,12 +48,13 @@ window.createChannelView = ({root, esc, mark, showTarget, formatTime, origins, l
     if (!groups.includes(model)) model='';
     const scope=all.filter(r=>!model || r.model===model);
     const visible=scope.filter(r=>status==='all' || kind(r.state)===status);
-    const hours=id==='ais'?24:12;
+    const hours=META[id][2];
     const live=count(all,'running');
-    const message=stale?'갱신 중단':live?'실행 중 '+live:'최근 기록 '+all.length;
+    const message=stale?'갱신 중단':live?'LIVE · '+service(id)+' '+live:'최근 기록 '+all.length;
     const counter=document.getElementById('flow-count');
     counter.textContent=message;counter.classList.toggle('idle',!live);
-    const dests=new Map(s.dispatches.filter(d=>d.lane===(id==='ais'?'ais':'cos_web_gpt')).map(d=>[d.id,d.dest.key]));
+    const ids=new Set(data.map(r=>r.id));
+    const dests=new Map(s.dispatches.filter(d=>ids.has(d.id)).map(d=>[d.id,d.dest.key]));
     const key=JSON.stringify([id,model,status,expanded,all,stale,[...dests],expanded && s.leads.map(l=>[l.id,l.title]),Math.floor(now/60000)]);
     if(signature===key) return;
     const priorChoice=root.querySelector('.ch-info select')?.value;
@@ -65,16 +67,16 @@ window.createChannelView = ({root, esc, mark, showTarget, formatTime, origins, l
       const day=(stamp.getMonth()+1)+'/'+stamp.getDate();
       return `<div class="ch-record ${cls}">
         <button class="ch-item" data-row="${esc(r.id)}" data-focus="row-${esc(r.id)}" aria-expanded="${open}">
-          <time>${clock(r.started_at)}</time><span class="ch-model">${mark(id,15)}<strong>${esc(modelLabel(r.model))}</strong></span>
+          <time>${clock(r.started_at)}</time><span class="ch-model">${mark(id,15)}<strong>${esc(modelLabel(r.model))}</strong>${r.title ? `<em>${esc(r.title)}</em>` : ''}</span>
           <span class="ch-place">${esc(place(r))}</span><span class="ch-state">${esc(labels[r.state]||labels.unknown)}</span>
           <span class="ch-time">${duration(r,now)}</span><span class="ch-chevron">⌄</span>
         </button>
-        ${open ? `<div class="ch-info"><div>${day} ${clock(r.started_at)} 시작${r.ended_at?' · '+clock(r.ended_at)+' 종료':''} · ${esc(place(r))}</div><div class="ch-origin">${esc(r.origin.unlinked ? r.origin.model : '요청 세션 · '+r.origin.title)}</div><code>${esc(r.id)}</code>${target ? `<button class="ch-jump" data-target-key="${esc(target)}">작업 흐름에서 보기 ↗</button>` : ''}</div>`:''}
+        ${open ? `<div class="ch-info"><div>${day} ${clock(r.started_at)} 시작${r.ended_at?' · '+clock(r.ended_at)+' 종료':''} · ${esc(place(r))}${r.note ? ' · '+esc(r.note) : ''}</div><div class="ch-origin">${esc(r.origin.unlinked ? r.origin.model : '요청 세션 · '+r.origin.title)}</div><code>${esc(r.id)}</code>${target ? `<button class="ch-jump" data-target-key="${esc(target)}">작업 흐름에서 보기 ↗</button>` : ''}</div>`:''}
       </div>`;
     }).join('');
     const modelRow = (m,n) => `<button type="button" data-model="${esc(m)}" data-focus="model-${esc(m)}" aria-pressed="${m===model}"><span>${esc(m?modelLabel(m):'전체 모델')}</span><b>${n}</b></button>`;
     const filters=[['all','전체'],['live','진행'],['done','완료'],['issue','확인 필요']];
-    const label=id==='ais'?'Google AI Studio':'웹 ChatGPT';
+    const label=META[id][1];
     root.dataset.channel=id;
     root.innerHTML=`<aside class="ch-side"><div class="ch-title">${mark(id,20)} <strong>${service(id)}</strong><span>${label}</span></div>
       <div class="ch-total"><b>${scope.length}</b><span>건 · 최근 ${hours}시간</span></div>

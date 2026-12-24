@@ -1,9 +1,7 @@
 /* Work flow. The graph and the inspector scroll independently inside the native window. */
-.card{--accent:#ff955e;--quiet:color-mix(in srgb,var(--fg) 67%,var(--bg));--edge:color-mix(in srgb,var(--fg) 12%,var(--bg));--surface:color-mix(in srgb,var(--fg) 4.5%,var(--bg));container-type:inline-size}
-:root[data-theme="dark"]{--panel:#161719;--raise:#222426;--bg:#101113;--line:#2d3034;--fg:#f2f3f5;--muted:#a1a6ae;--dim:#868e99}
-:root[data-theme="light"] .card{--accent:#ac480c}
-@media(prefers-color-scheme:light){:root:not([data-theme="dark"]) .card{--accent:#ac480c}}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--panel:#161719;--raise:#222426;--bg:#101113;--line:#2d3034;--fg:#f2f3f5;--muted:#a1a6ae;--dim:#868e99}}
+.card{--accent:#ff5a2c;--quiet:color-mix(in srgb,var(--fg) 67%,var(--bg));--edge:color-mix(in srgb,var(--fg) 12%,var(--bg));--surface:color-mix(in srgb,var(--fg) 4.5%,var(--bg));container-type:inline-size}
+:root[data-theme="light"] .card{--accent:#c8401a}
+@media(prefers-color-scheme:light){:root:not([data-theme="dark"]) .card{--accent:#c8401a}}
 .card[data-mode="map"],.card[data-mode="set"]{gap:9px;padding:7px 12px 12px;border-radius:0 0 17px 17px}
 .card[data-mode="map"] .head,.card[data-mode="set"] .head{border-bottom:1px solid var(--edge);padding:0 1px 8px;min-height:32px}
 .head .brand,.head .mring.worker,.cmore{border:0;background:none;color:inherit;padding:0;cursor:pointer}

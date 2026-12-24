@@ -1,13 +1,15 @@
 /* COS and AI Studio activity + Apple-inspired spring motion choreography */
-.card{--ais:#60d4c5;--settle:cubic-bezier(.22,.8,.24,1);--glide:cubic-bezier(.32,.72,0,1);--spring-island:cubic-bezier(.22,1.08,.36,1);--spring-snappy:cubic-bezier(.32,.72,0,1);--spring-out:cubic-bezier(.32,.72,0,1);transform-origin:50% 0;box-shadow:inset 0 -1px 0 rgba(255,255,255,.045)}
+.card{--settle:cubic-bezier(.22,.8,.24,1);--glide:cubic-bezier(.32,.72,0,1);--spring-island:cubic-bezier(.22,1.08,.36,1);--spring-snappy:cubic-bezier(.32,.72,0,1);--spring-out:cubic-bezier(.32,.72,0,1);transform-origin:50% 0;box-shadow:inset 0 -1px 0 rgba(255,255,255,.045)}
 .card[data-mode="mini"]{box-shadow:none}
-:root[data-theme=light] .card{--ais:#007b72;box-shadow:inset 0 -1px 0 rgba(255,255,255,.85)}
-@media(prefers-color-scheme:light){:root:not([data-theme=dark]) .card{--ais:#007b72;box-shadow:inset 0 -1px 0 rgba(255,255,255,.85)}}
+:root[data-theme=light] .card{box-shadow:inset 0 -1px 0 rgba(255,255,255,.85)}
+@media(prefers-color-scheme:light){:root:not([data-theme=dark]) .card{box-shadow:inset 0 -1px 0 rgba(255,255,255,.85)}}
 :root[data-theme=light] .card[data-mode="mini"]{box-shadow:none}
 @media(prefers-color-scheme:light){:root:not([data-theme=dark]) .card[data-mode="mini"]{box-shadow:none}}
 .route-chip{appearance:none;cursor:pointer;display:inline-flex;align-items:center;gap:4px;color:var(--route);background:transparent;font:650 10px/1 var(--sans);border:0;border-radius:5px;padding:4px 2px;letter-spacing:.02em}
 .route-chip.cos,.channel-view[data-channel=cos]{--route:var(--cos)}
 .route-chip.ais,.channel-view[data-channel=ais]{--route:var(--ais)}
+.route-chip.ds,.channel-view[data-channel=ds]{--route:var(--deepseek)}
+.route-chip.api,.channel-view[data-channel=api]{--route:var(--api)}
 .route-chip b{color:var(--quiet);font:500 11px var(--mono)}
 .route-chip i{width:6px;height:6px;border-radius:2px;border:1px solid currentColor;rotate:45deg}
 .route-chip.live i{background:currentColor;animation:signal 1.75s ease-in-out infinite}
@@ -18,9 +20,6 @@
 .flow-views{position:relative;isolation:isolate}
 .flow-views .view-indicator{position:absolute;top:2px;bottom:2px;left:0;z-index:-1;border-radius:6px;pointer-events:none;background:var(--raise);box-shadow:0 2px 4px #0002,inset 0 0 0 1px var(--edge);transition:transform .26s var(--spring-island),width .26s var(--spring-island)}
 .flow-views button[aria-pressed=true]{background:none;box-shadow:none}
-.flow-views [data-filter=cos][aria-pressed=true]{color:var(--cos)}
-.flow-views [data-filter=ais][aria-pressed=true]{color:var(--ais)}
-.flow-views :is([data-filter=cos],[data-filter=ais]){font-weight:650;font-variant-numeric:tabular-nums}
 .channel-view{display:grid;grid-template-columns:minmax(225px,26%) minmax(0,1fr);min-height:0;height:min(490px,calc(var(--maxh) - 125px));border-radius:12px;border:1px solid var(--edge);background:var(--bg);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .ch-side,.ch-main{min-width:0;min-height:0;display:flex;flex-direction:column}
 .ch-side{padding:21px 19px 15px;gap:12px;border-right:1px solid var(--edge);background:linear-gradient(148deg,color-mix(in srgb,var(--route) 6%,var(--bg)),var(--bg) 54%);overflow-y:auto;scrollbar-width:thin}
@@ -109,10 +108,11 @@
 #canvas{transition:height .28s var(--glide)}
 #paths path{transition:d .28s var(--glide)}
 #paths g{transition:opacity .21s var(--settle),stroke-width .21s var(--settle)}
-.f-node{transition:top .28s var(--glide),opacity .18s var(--settle),background-color .16s ease-out,border-color .16s ease-out,box-shadow .16s ease-out,scale .14s var(--settle)}
-.f-node:active{scale:.976}
-.f-node .f-mark{transition:background-color .18s var(--settle),scale .24s var(--settle)}
-.f-node:is(:hover,[aria-pressed=true]) .f-mark{scale:1.08;background:color-mix(in srgb,var(--tone) 17%,var(--bg))}
+.f-node{transition:top .28s var(--glide),opacity .18s var(--settle),background-color .16s ease-out,border-color .16s ease-out,box-shadow .16s ease-out}
+#canvas.still,#canvas.still :is(.f-node,#paths g,#paths path){transition:none}
+.f-node:active{background:color-mix(in srgb,var(--fg) 9%,var(--bg));transition-duration:0s}
+.f-node .f-mark{transition:background-color .14s ease-out}
+.f-node:is(:hover,[aria-pressed=true]) .f-mark{background:color-mix(in srgb,var(--tone) 17%,var(--bg))}
 .f-node[data-state=working] .f-end i{animation:relay-breathe 2.1s ease-in-out infinite}
 @keyframes relay-breathe{50%{box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 14%,transparent)}}
 #paths .moving .thread-base{stroke-width:1.5;opacity:.87}
@@ -126,9 +126,9 @@
 @keyframes trace-receive{from{stroke-dashoffset:-101}to{stroke-dashoffset:6}}
 .f-node:is([data-state=busy],[data-state=truncated],[data-state=denied],[data-state=timeout]) .f-label small{color:var(--warn)}
 .f-node[data-state=running] .f-mark{background:color-mix(in srgb,var(--tone) 14%,var(--bg))}
-.ch-filters button,.ch-models button,.ch-item,.route-chip,.sbtn,.chev,.hbtn,.brand,.pill,.qref,.mring.worker{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .18s ease,transform .16s var(--spring-snappy),scale .16s var(--spring-snappy)}
-.ch-filters button:active,.ch-models button:active,.ch-item:active,.route-chip:active,.sbtn:active,.hbtn:active,.brand:active,.pill:active,.mring.worker:active{scale:.975}
-.chev:active,.qref:active{scale:.92}
+.ch-filters button,.ch-models button,.ch-item,.route-chip,.sbtn,.chev,.hbtn,.brand,.pill,.qref,.mring.worker{transition:background-color .12s ease-out,color .12s ease-out,border-color .12s ease-out}
+/* A press answers at once with its colour. Shrinking the button redraws its letters at every size, which shook. */
+:is(.ch-filters button,.ch-models button,.ch-item,.route-chip,.sbtn,.hbtn,.brand,.pill,.mring.worker,.chev,.qref,.flow-toolbar button):active{background-color:color-mix(in srgb,var(--fg) 13%,transparent);transition-duration:0s}
 #fold svg{transition:transform .28s var(--spring-island)}
 #gear svg{transition:transform .32s var(--spring-snappy)}
 #gear:hover svg{transform:rotate(22deg)}
@@ -140,8 +140,7 @@
 .seg3 .seg-indicator{top:2px;bottom:2px;border-radius:999px}
 .stabs .seg-indicator.ready,.seg3 .seg-indicator.ready{opacity:1}
 .stabs.has-ind button[aria-selected="true"],.seg3.has-ind button[aria-checked="true"]{background:transparent}
-.stabs button,.seg3 button{transition:color .16s ease,transform .14s var(--spring-snappy)}
-.stabs button:active,.seg3 button:active{transform:scale(.97)}
+.stabs button,.seg3 button{transition:color .12s ease-out}
 .ch-bars span{transform-origin:center bottom}
 #inspector{animation:none;flex:0 0 302px;opacity:1;translate:0;transition:opacity .2s var(--spring-snappy),translate .24s var(--spring-snappy),flex-basis .28s var(--spring-out),padding-inline .28s var(--spring-out),display .28s allow-discrete}
 #inspector[hidden]{opacity:0;translate:6px 0;flex-basis:0;padding-inline:0;pointer-events:none;overflow:hidden}
@@ -151,26 +150,24 @@
 @media(prefers-reduced-motion:no-preference){
   @starting-style{
     #inspector:not([hidden]){opacity:0;translate:6px 0;flex-basis:0;padding-inline:0}
-    .card:not(.quiet) .f-node{opacity:0}
-    .card:not(.quiet) #paths g{opacity:0}
     .card:not(.quiet) .ch-info{opacity:0;translate:0 -4px}
   }
   .ch-info{transition:opacity .2s ease-out,translate .2s var(--spring-snappy)}
-  .card:not(.quiet) :is(.flow-body,.channel-view,.pillmode,.setmode):not([hidden]){animation:reveal-surface .24s var(--spring-snappy) both}
-  .card:not(.quiet) #quota:not([hidden]){animation:reveal-drawer .26s var(--spring-out) both}
-  .card:not(.quiet) .spane:not([hidden]){animation:reveal-pane .2s var(--spring-snappy) both}
+  .card:not(.quiet) :is(.f-node,#paths g).enter{animation:appear .24s ease-out both}
+  .card:not(.quiet) #quota:not([hidden]){animation:reveal-drawer .15s ease-out both}
   .card:not(.quiet) .account-tools[open] .account-buttons{animation:reveal-pane .2s var(--spring-snappy) both}
-  .card:not(.quiet) .pillmode:not([hidden]) .lead{animation:apple-stagger .25s var(--spring-snappy) both;animation-delay:calc(min(var(--i,0),6) * 24ms)}
-  .card:not(.quiet) .chip{animation:apple-chip .24s var(--spring-island) both}
+  .card .chip{animation:none}
   .channel-view:not([hidden]) .ch-bars span{transition:opacity .15s}
   .card:not(.quiet):not([data-waiting])[data-morph="from-mini"]{clip-path:inset(0 45% 48% 45% round 0 0 10px 10px);opacity:.72;transform:translateY(-2px) scale(.97,.88)}
   .card:not(.quiet):not([data-waiting])[data-morph="from-mini"] .head > *{opacity:0;transform:translateY(-3px)}
-  .card:not(.quiet):not([data-waiting])[data-morph="expand"]{clip-path:inset(0 8% 88% 8% round 0 0 16px 16px);transform:translateY(-6px) scale(.988)}
+  .card:not(.quiet):not([data-waiting])[data-morph="expand"] :is(#mapmode,#pillmode,#setmode){opacity:0}
   .card:not(.quiet):not([data-waiting])[data-morph="to-mini"] .handle{opacity:.5;transform:translateY(-4px) scale(.9);transform-origin:50% 0}
   .card:not(.quiet):not([data-waiting])[data-morph="to-mini-dock"] .handle{opacity:.88;transform:scale(1.04,1.08);transform-origin:50% 0}
 }
-@keyframes reveal-surface{from{opacity:.15;transform:translateY(-6px) scale(.994)}to{opacity:1;transform:none}}
-@keyframes reveal-drawer{from{opacity:.2;clip-path:inset(0 0 100% 0 round 10px);transform:translateY(-6px)}to{opacity:1;clip-path:inset(0 0 0% 0 round 10px);transform:none}}
+@keyframes appear{from{opacity:0}}
+@keyframes reveal-drawer{from{opacity:0;transform:translateY(-6px)}}
+#mapmode.warming{position:fixed;left:0;top:0;width:1378px;visibility:hidden;pointer-events:none}
+.ch-record{content-visibility:auto;contain-intrinsic-size:auto 44px}
 @keyframes reveal-pane{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @keyframes apple-stagger{from{opacity:0;transform:translateY(-6px) scale(.988)}to{opacity:1;transform:none}}
 @keyframes apple-chip{from{opacity:0;transform:scale(.94) translateY(-4px)}to{opacity:1;transform:none}}

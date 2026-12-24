@@ -13,6 +13,7 @@ use crate::claude_note::{ClaudeNoteReader, NoteReading, NOTE_STALE_MS};
 use crate::claude_worker::{ClaudeWorkerScanner, CwScan};
 use crate::codex::CodexReader;
 use crate::files::{self, JsonRead, Stamp};
+use crate::fleet::FleetReader;
 use crate::gemini::{AgyLogin, AgyLoginWatch, GeminiReader, WebAccount};
 use crate::harness::HarnessScanner;
 use crate::pro::ProCounter;
@@ -38,7 +39,7 @@ const CACHE_MIN_GAP_MS: i64 = 10_000;
 const SHARED_EVERY_MS: i64 = 30_000;
 /// Finished worker runs stay on the map this long.
 pub const WORKER_DONE_VISIBLE_MS: i64 = 30 * 60_000;
-const MAX_DISPATCHES: usize = 40;
+const MAX_DISPATCHES: usize = 60;
 const SLOW_EVERY_MS: i64 = 3_000;
 /// Account key for Gemini while no Antigravity run log has named the account (and the key older
 /// caches carry). Once a log names it, the key is `agy:<hash>` (`gemini::agy_login_from_log`).
@@ -199,6 +200,9 @@ pub struct Engine {
     cw_now: Option<CwScan>,
     /// One session reader per claude-worker account: (account, config folder, reader).
     cw_readers: Vec<(String, PathBuf, ClaudeReader)>,
+    /// Workers with records of their own: ds-fast (DeepSeek), OpenAI API, Dot, Vertex.
+    fleet: FleetReader,
+    fleet_events: Vec<ChannelEvent>,
 }
 
 /// A job counts as started by a session's shell call when it was created while that call ran
@@ -365,6 +369,8 @@ impl Engine {
             cw: ClaudeWorkerScanner::new(paths.harness_root.join("state").join("claude-worker")),
             cw_now: None,
             cw_readers: Vec::new(),
+            fleet: FleetReader::new(&paths.home, &paths.harness_root),
+            fleet_events: Vec::new(),
             claude: ClaudeReader::new(paths.home.clone()),
             codex: CodexReader::new(paths.home.clone()),
             antigravity: AntigravityReader::new(paths.home.clone()),
@@ -1233,6 +1239,8 @@ impl Engine {
             }
             self.cw_now = Some(cw);
         }
+        // Every tick: a swarm of short tasks can start and end between two slow reads.
+        self.fleet.scan(now, probe, &claude.owners);
         let slow_arc = self.slow.clone();
         let mut worker_leads = Vec::new();
         let mut worker_subs = Vec::new();
@@ -1306,6 +1314,41 @@ impl Engine {
             .collect();
         leads.sort_by(|a, b| rank(a.state).cmp(&rank(b.state)).then(b.updated_at.cmp(&a.updated_at)));
 
+        let mut fleet_work = {
+            let empty = (Vec::new(), HashMap::new());
+            let (runs, paths) = slow_arc.as_ref().map(|s| (&s.0, &s.1)).unwrap_or((&empty.0, &empty.1));
+            let prompts: Vec<crate::fleet::DetachPrompt> = runs
+                .iter()
+                .filter_map(|d| paths.get(&d.id)?.strip_prefix("ds-file:").map(|p| (p.to_string(), d.started_at, d.id.clone())))
+                .collect();
+            self.fleet.dispatches(now, &prompts, &claude.owners)
+        };
+        let fleet = {
+            let agy = agy_scan.dispatches.iter().chain(&cw_dispatches).chain(&fleet_work);
+            let slow = slow_arc.iter().flat_map(|s| s.0.iter().chain(&s.2));
+            self.fleet.fleet(now, agy.chain(slow))
+        };
+        let at_host = |d: &mut Dispatch| {
+            if let Some(sid) = d.from_lead.as_ref().and_then(|f| claude.hosts.get(f)) {
+                d.from_lead = Some(sid.clone());
+            }
+        };
+        fleet_work.iter_mut().for_each(at_host);
+        // DeepSeek work started through detach_run.py is known by its detach record.
+        let mut detached: Vec<Dispatch> = slow_arc
+            .iter()
+            .flat_map(|s| s.0.iter())
+            .filter(|d| d.lane == Lane::DeepseekWorker && now - d.started_at < crate::harness::RECENT_MS)
+            .cloned()
+            .collect();
+        detached.iter_mut().for_each(at_host);
+        let history = fleet_history(fleet_work.iter().chain(&detached), now);
+        if history != self.fleet_events {
+            self.fleet_events = history;
+            self.last_sig = None;
+        }
+        fleet_work.retain(|d| !(d.state.is_terminal() && now - d.ended_at.unwrap_or(d.started_at) > WORKER_DONE_VISIBLE_MS));
+
         let visible = |d: &&Dispatch| !(d.state.is_terminal() && now - d.ended_at.unwrap_or(d.started_at) > WORKER_DONE_VISIBLE_MS);
         let mut dispatches: Vec<Dispatch> = claude
             .dispatches
@@ -1314,16 +1357,13 @@ impl Engine {
             .chain(agy_scan.dispatches.into_iter().filter(|d| visible(&d)))
             .chain(worker_subs)
             .chain(cw_dispatches.into_iter().filter(|d| visible(&d)))
+            .chain(fleet_work)
             .collect();
         if let Some(s) = &slow_arc {
             dispatches.extend(s.0.iter().filter(visible).cloned());
             dispatches.extend(s.2.iter().filter(visible).cloned());
         }
-        for d in &mut dispatches {
-            if let Some(sid) = d.from_lead.as_ref().and_then(|f| claude.hosts.get(f)) {
-                d.from_lead = Some(sid.clone());
-            }
-        }
+        dispatches.iter_mut().for_each(at_host);
         let mut all_cw_launches = claude.launches;
         all_cw_launches.extend(agy_scan.cw_launches);
         link_cw_jobs(&mut dispatches, &all_cw_launches);
@@ -1365,7 +1405,7 @@ impl Engine {
 
         let gemini = self.gemini_accounts();
         let ais = self.ais_now.clone();
-        let mut state = RelayState { channels: Vec::new(), origin_sessions, seq: 0, accounts, gemini, ais, worker_accounts, pro, leads, dispatches, meters, updated_at: steady, problems };
+        let mut state = RelayState { channels: Vec::new(), origin_sessions, seq: 0, accounts, gemini, ais, worker_accounts, pro, leads, dispatches, meters, fleet, updated_at: steady, problems };
         let sig = signature(&state);
         if self.last_sig == Some(sig) && steady - self.last_emit < HEARTBEAT_MS {
             return None;
@@ -1375,8 +1415,55 @@ impl Engine {
         self.state_seq = self.state_seq.wrapping_add(1);
         state.seq = self.state_seq;
         state.channels.clone_from(&self.channel_events);
+        state.channels.extend_from_slice(&self.fleet_events);
         Some(state)
     }
+}
+
+fn state_word(s: DispatchState) -> &'static str {
+    match s {
+        DispatchState::Running => "running",
+        DispatchState::Queued => "queued",
+        DispatchState::Done => "done",
+        DispatchState::QuotaStopped => "quota_stopped",
+        DispatchState::Lost => "lost",
+        DispatchState::Failed => "failed",
+    }
+}
+
+/// The record lists of DeepSeek (`ds`) and of the API-style lanes (`api`), 12 hours back.
+fn fleet_history<'a>(work: impl Iterator<Item = &'a Dispatch>, now: i64) -> Vec<ChannelEvent> {
+    let mut rows: Vec<ChannelEvent> = work
+        .filter(|d| d.started_at <= now.saturating_add(60_000))
+        .map(|d| ChannelEvent {
+            channel: if d.lane == Lane::DeepseekWorker { "ds" } else { "api" },
+            source_id: d.from_lead.clone(),
+            source_title: None,
+            match_path: None,
+            input_path: None,
+            id: d.id.clone(),
+            model: d.model.clone().unwrap_or_else(|| d.dest.label.clone()),
+            node: match d.lane {
+                Lane::OpenaiApi => Some("OpenAI API".into()),
+                Lane::Vertex => Some("Vertex".into()),
+                Lane::DotWorker => Some("개인 닷".into()),
+                _ => d.dest.provider.clone(),
+            },
+            title: d.task.clone(),
+            note: d.reason.clone(),
+            state: state_word(d.state),
+            started_at: d.started_at,
+            ended_at: d.ended_at,
+        })
+        .collect();
+    rows.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| a.id.cmp(&b.id)));
+    let mut settled = [0usize; 2];
+    rows.retain(|r| {
+        let n = &mut settled[usize::from(r.channel == "api")];
+        *n += usize::from(!matches!(r.state, "running" | "queued"));
+        matches!(r.state, "running" | "queued") || *n <= 96
+    });
+    rows
 }
 
 /// Keep active work and the latest 96 settled records per channel, without widening the live map.
@@ -1394,16 +1481,11 @@ fn channel_history(cos: &[Dispatch], mut ais: Vec<ChannelEvent>, now: i64) -> Ve
             id: d.id.clone(),
             model: d.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| d.dest.label.clone()),
             node: d.dest.provider.clone(),
+            title: None,
+            note: None,
             started_at: d.started_at,
             ended_at: d.ended_at.filter(|end| *end >= d.started_at && *end <= now.saturating_add(60_000)),
-            state: match d.state {
-                DispatchState::Running => "running",
-                DispatchState::Queued => "queued",
-                DispatchState::Done => "done",
-                DispatchState::QuotaStopped => "quota_stopped",
-                DispatchState::Lost => "lost",
-                DispatchState::Failed => "failed",
-            },
+            state: state_word(d.state),
         })
         .collect();
     for channel in [&mut rows, &mut ais] {
@@ -1638,6 +1720,7 @@ fn signature(s: &RelayState) -> u64 {
         m.label.hash(&mut h);
         (m.level as u8).hash(&mut h);
     }
+    s.fleet.rev.hash(&mut h);
     s.problems.hash(&mut h);
     h.finish()
 }

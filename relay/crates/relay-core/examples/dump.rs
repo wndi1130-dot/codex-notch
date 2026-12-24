@@ -10,10 +10,16 @@ fn main() {
     let probes = !args.iter().any(|a| a == "--no-probes");
     let mut engine = Engine::new(Paths::system().expect("no home folder"), probes);
     let mut last = None;
-    let end = Instant::now() + Duration::from_secs(secs);
+    let begin = Instant::now();
+    let end = begin + Duration::from_secs(secs);
+    let mut rounds = 0;
     while Instant::now() < end {
         if let Some(s) = engine.tick(relay_core::time::now_ms(), &SystemProbe) {
             last = Some(s);
+        }
+        rounds += 1;
+        if rounds <= 2 {
+            eprintln!("round {rounds} done after {} ms", begin.elapsed().as_millis());
         }
         std::thread::sleep(Duration::from_secs(1));
     }

@@ -484,8 +484,19 @@ fn trim_memory() {
     }
 }
 
+/// Whether the drawing processes were last told that the panel is open.
+#[cfg(windows)]
+static DRAWS_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[tauri::command]
 fn resize(window: WebviewWindow, width: f64, height: f64, collapsed: bool, latest: tauri::State<'_, Latest>) -> Result<Option<u64>, String> {
+    #[cfg(windows)]
+    {
+        let open = !collapsed && height > 120.0;
+        if DRAWS_FIRST.swap(open, Ordering::AcqRel) != open {
+            std::thread::spawn(move || win::draw_first(open));
+        }
+    }
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let mut w = (width.clamp(48.0, 1400.0) * scale).round() as i32;
     let mut h = (height.clamp(8.0, 900.0) * scale).round() as i32;
@@ -588,7 +599,10 @@ mod win {
     };
     use windows_sys::Win32::System::Threading::{
         CreateMutexW, GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, OpenProcess, SetProcessWorkingSetSize,
-        SetThreadInformation, ThreadPowerThrottling, PROCESS_SET_QUOTA, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ProcessPowerThrottling, SetPriorityClass, SetProcessInformation, SetThreadInformation, ThreadPowerThrottling,
+        ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+        THREAD_POWER_THROTTLING_CURRENT_VERSION,
         THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
     };
     use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -642,7 +656,8 @@ mod win {
         }
     }
 
-    /// Places the background engine thread on efficiency cores (EcoQoS).
+    /// Places the background engine thread on efficiency cores (EcoQoS). Its priority stays normal: on a full
+    /// machine a lower one kept it from reading anything for minutes.
     pub fn set_thread_eco_qos() {
         let eco = THREAD_POWER_THROTTLING_STATE {
             Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
@@ -659,12 +674,55 @@ mod win {
         }
     }
 
+    /// While the panel is open, the processes that draw it go ahead of ordinary work: the window is
+    /// drawn on the CPU, and on a busy machine it otherwise waits its turn for every picture. Windows
+    /// also slows down programs without the keyboard focus, which Relay never takes.
+    pub fn draw_first(open: bool) {
+        let power = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: if open { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+            StateMask: 0,
+        };
+        let set = |h| unsafe {
+            SetPriorityClass(h, if open { ABOVE_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS });
+            SetProcessInformation(
+                h,
+                ProcessPowerThrottling,
+                &power as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            );
+        };
+        set(unsafe { GetCurrentProcess() });
+        for pid in descendants() {
+            unsafe {
+                let h = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+                if !h.is_null() {
+                    set(h);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+
     /// Trims unused working-set pages of Relay and its descendant WebView2 processes.
     pub fn trim_process_tree() {
         unsafe {
             SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         }
-        let Some(snap) = SystemProbe.snapshot() else { return };
+        for pid in descendants() {
+            unsafe {
+                let h = OpenProcess(PROCESS_SET_QUOTA, 0, pid);
+                if !h.is_null() {
+                    SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+
+    /// The WebView2 processes of this window, children of children included.
+    fn descendants() -> Vec<u32> {
+        let Some(snap) = SystemProbe.snapshot() else { return Vec::new() };
         let parents = snap.parents();
         let mut children_of: HashMap<u32, Vec<u32>> = HashMap::new();
         for (pid, ppid) in parents {
@@ -678,20 +736,14 @@ mod win {
         while let Some(cur) = q.pop_front() {
             if let Some(kids) = children_of.get(&cur) {
                 for &kid in kids {
-                    if !visited.insert(kid) {
-                        continue;
-                    }
-                    q.push_back(kid);
-                    unsafe {
-                        let h = OpenProcess(PROCESS_SET_QUOTA, 0, kid);
-                        if !h.is_null() {
-                            SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
-                            CloseHandle(h);
-                        }
+                    if visited.insert(kid) {
+                        q.push_back(kid);
                     }
                 }
             }
         }
+        visited.remove(&me);
+        visited.into_iter().collect()
     }
 
     pub fn raise_topmost(hwnd: isize) {
