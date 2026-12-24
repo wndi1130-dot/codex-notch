@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="flow.css">
+<link rel="stylesheet" href="motion.css">
+</head>
+<body>
+  <main class="card" id="card" data-mode="fold">
+    <header class="head" id="bar" title="펼치기·접기">
+      <button class="brand" type="button" id="brand" aria-label="작업 흐름 열기"><svg viewBox="0 0 22 22" width="17" height="17" aria-hidden="true"><path d="M2 15h4C10 15 10 7 14 7h5M2 7h4C10 7 10 15 14 15h5" stroke="currentColor" fill="none" stroke-width="2.3" stroke-linecap="round"/><circle cx="19" cy="7" r="2.2" fill="currentColor"/></svg>Relay</button>
+      <span class="mini" id="mini"></span>
+      <span class="counts" id="counts"></span>
+      <span class="badge" id="demo-badge" hidden>예시</span>
+      <button type="button" class="hbtn" id="toggle" aria-expanded="false" title="작업 흐름 열기" hidden>작업 흐름</button>
+      <button type="button" class="chev" id="gear" aria-expanded="false" title="설정" aria-label="설정"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></g></svg></button>
+      <button type="button" class="chev" id="hide" title="완전히 접기" aria-label="완전히 접기"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M5 5h14M12 19V10M7.5 14.5L12 10l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="chev" id="fold" aria-expanded="false" title="펼치기"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </header>
+    <p class="problems" id="problems" role="status" hidden></p>
+
+    <section class="pillmode" id="pillmode" hidden>
+      <div class="leads" id="leads"></div>
+      <p class="more" id="more" hidden></p>
+      <p class="empty" id="empty" hidden>지금 도는 세션이 없어요.</p>
+    </section>
+
+    <section class="mapmode" id="mapmode" hidden>
+      <div class="flow-toolbar">
+        <h1>작업 흐름</h1><span id="flow-count"></span>
+        <div class="flow-views" role="group" aria-label="표시할 작업">
+          <button data-filter="all" aria-pressed="true">전체</button><button data-filter="active" aria-pressed="false">진행 중</button><button data-filter="workers" aria-pressed="false">워커 배정</button>
+          <button data-filter="cos" aria-pressed="false" title="COS 웹 ChatGPT 기록">COS</button>
+          <button data-filter="ais" aria-pressed="false" title="AIS Google AI Studio 기록">AIS</button>
+          <span class="view-indicator" aria-hidden="true"></span>
+        </div>
+        <button id="show-usage" aria-expanded="false" aria-controls="quota">사용량</button>
+      </div>
+      <div class="quota" id="quota" hidden></div>
+      <section class="channel-view" id="channel-view" aria-label="COS와 AIS 작업 기록" hidden></section>
+      <div class="flow-body">
+        <div class="flow-board">
+          <div class="flow-head"><span>세션 <b id="session-count"></b><button type="button" id="next-unlinked" hidden></button></span><span>실행 경로</span><span>워커와 모델 <b id="target-count"></b></span></div>
+          <div class="mapwrap">
+            <div id="canvas">
+              <svg id="paths" aria-hidden="true" preserveAspectRatio="none"></svg>
+              <p id="no-flow" hidden>표시할 작업이 없습니다</p>
+              <p id="no-links" hidden>연결된 작업 없음</p>
+            </div>
+          </div>
+        </div>
+        <aside id="inspector" aria-label="선택한 항목 상세" hidden>
+          <header><strong id="subject"></strong><button type="button" id="close-info" aria-label="상세 닫기">×</button></header>
+          <div id="inspect-controls"></div><div id="history"></div>
+        </aside>
+      </div>
+      <div id="flow-msg" role="status" hidden></div>
+    </section>
+
+    <!-- Settings: worker accounts & bar visibility, usage refresh & Pro cap & alerts, window & hotkey. -->
+    <section class="setmode" id="setmode" hidden>
+      <div class="stabs" id="stabs" role="tablist" aria-label="설정 분류">
+        <button type="button" role="tab" data-tab="workers" aria-selected="true">계정 · 막대</button>
+        <button type="button" role="tab" data-tab="usage" aria-selected="false">사용량 · 알림</button>
+        <button type="button" role="tab" data-tab="window" aria-selected="false">창 · 단축키</button>
+        <span class="seg-indicator" aria-hidden="true"></span>
+      </div>
+
+      <div class="spane" data-pane="workers">
+        <div class="sgroup">
+          <div class="stitle">Claude 워커 배정 <span class="shint">배정 순서 변경은 다음 작업부터 적용됩니다</span></div>
+          <div class="wlist" id="wlist"></div>
+          <form class="wadd" id="wadd" autocomplete="off">
+            <input id="wname-in" type="text" maxlength="32" spellcheck="false" aria-label="새 워커 계정 이름" placeholder="새 계정 이름">
+            <button type="submit" class="sbtn primary" id="wadd-btn">추가하고 로그인</button>
+          </form>
+          <details class="wbackups" id="wbackups" hidden>
+            <summary id="wbackups-sum">설정 백업 복원</summary>
+            <div class="blist" id="blist"></div>
+          </details>
+        </div>
+
+        <div class="sgroup">
+          <div class="stitle">막대에 보일 것</div>
+          <div class="schecks" id="showlist"></div>
+        </div>
+
+        <div class="sgroup srow2">
+          <div>
+            <div class="stitle">간격</div>
+            <div class="seg3" id="spacing" role="radiogroup" aria-label="간격">
+              <button type="button" data-v="tight" role="radio">좁게</button>
+              <button type="button" data-v="normal" role="radio">보통</button>
+              <button type="button" data-v="wide" role="radio">넓게</button>
+              <span class="seg-indicator" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div>
+            <div class="stitle">워커 칩 이름</div>
+            <div class="seg3" id="wname" role="radiogroup" aria-label="워커 칩 이름">
+              <button type="button" data-v="name" role="radio">계정 이름</button>
+              <button type="button" data-v="tag" role="radio">「워커」</button>
+              <span class="seg-indicator" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="spane" data-pane="usage" hidden>
+        <div class="sgroup">
+          <div class="stitle">사용량 지금 다시 확인 <span class="shint">필요한 곳만 골라 갱신할 수 있어요</span></div>
+          <div class="sbtns" id="vrefresh">
+            <button type="button" class="sbtn primary" data-vendor="all">전체</button>
+            <button type="button" class="sbtn" data-vendor="claude">Claude</button>
+            <button type="button" class="sbtn" data-vendor="openai">OpenAI</button>
+            <button type="button" class="sbtn" data-vendor="google">안티그래비티</button>
+          </div>
+        </div>
+
+        <div class="sgroup">
+          <div class="stitle">웹 GPT-6 Pro 주간 한도 <span class="shint" id="pro-meta">pro-window.json</span></div>
+          <form class="proform" id="proform" autocomplete="off">
+            <label class="sfield">
+              <span>주간 한도(회)</span>
+              <input id="pro-cap" type="number" min="1" max="10000" step="1" value="50">
+            </label>
+            <label class="sfield">
+              <span>주기(일)</span>
+              <input id="pro-days" type="number" min="0.5" max="366" step="0.5" value="7">
+            </label>
+            <div class="sbtns">
+              <button type="submit" class="sbtn primary" id="pro-save">저장</button>
+              <button type="button" class="sbtn" id="pro-reset-now">지금 초기화</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="sgroup">
+          <div class="stitle">알림(띠링) 설정</div>
+          <div class="srow-inline">
+            <label class="scheck"><input type="checkbox" id="al-muted"><span>알림 음소거</span></label>
+            <button type="button" class="sbtn" id="al-test">소리 테스트</button>
+          </div>
+          <div class="schecks" id="al-rules">
+            <label class="scheck"><input type="checkbox" id="al-input"><span>응답 필요 (Claude · 안티그래비티)</span></label>
+            <label class="scheck"><input type="checkbox" id="al-quota"><span>한도 소진 (QuotaStop)</span></label>
+            <label class="scheck"><input type="checkbox" id="al-fail"><span>작업 실패·끊김 (DispatchFail)</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="spane" data-pane="window" hidden>
+        <div class="sgroup">
+          <div class="stitle">작업 흐름</div>
+          <div class="schecks">
+            <label class="scheck"><input type="checkbox" id="flow-compact">행 간격 좁게</label>
+            <label class="scheck"><input type="checkbox" id="flow-quiet">모션 줄이기</label>
+            <label class="scheck"><input type="checkbox" id="flow-list">펼칠 때 작업 목록 먼저 보기</label>
+            <label class="scheck"><input type="checkbox" id="flow-grid">배경 격자 숨기기</label>
+          </div>
+        </div>
+        <div class="sgroup srow2">
+          <div>
+            <div class="stitle">테마</div>
+            <div class="seg3" id="theme" role="radiogroup" aria-label="테마">
+              <button type="button" data-v="auto" role="radio">자동</button>
+              <button type="button" data-v="dark" role="radio">다크</button>
+              <button type="button" data-v="light" role="radio">라이트</button>
+              <span class="seg-indicator" aria-hidden="true"></span>
+            </div>
+          </div>
+          <div>
+            <div class="stitle">창 투명도 <span class="shint mono" id="opacity-val">100%</span></div>
+            <input class="srange" id="opacity" type="range" min="65" max="100" step="5" value="100" aria-label="창 투명도">
+          </div>
+        </div>
+
+        <div class="sgroup">
+          <div class="stitle">Windows 자동 시작</div>
+          <label class="scheck"><input type="checkbox" id="autostart"><span>Windows 로그인할 때 Relay 자동 실행</span></label>
+        </div>
+
+        <div class="sgroup">
+          <div class="stitle">글로벌 단축키 <span class="shint">어디서든 접기·펼치기 전환</span></div>
+          <div class="srow-inline">
+            <label class="scheck"><input type="checkbox" id="hk-en"><span>단축키 사용</span></label>
+            <select class="wsel" id="hk-key" aria-label="글로벌 단축키 조합">
+              <option value="Ctrl+Alt+R">Ctrl+Alt+R</option>
+              <option value="Ctrl+Shift+R">Ctrl+Shift+R</option>
+              <option value="Alt+Shift+R">Alt+Shift+R</option>
+              <option value="Ctrl+Alt+Space">Ctrl+Alt+Space</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <p class="smsg" id="wmsg" role="status" hidden></p>
+
+      <div class="sgroup sfoot">
+        <button type="button" class="sbtn" id="refresh">전체 사용량 다시 확인</button>
+        <button type="button" class="sbtn" id="reset-show">화면 설정 처음대로</button>
+      </div>
+    </section>
+
+    <!-- Fully folded: only this compact top-edge handle stays at the top centre; a click brings the bar back. -->
+    <button type="button" class="handle" id="handle" title="Relay 다시 펼치기" aria-label="Relay 다시 펼치기"><span class="hlabel">Relay</span><svg aria-hidden="true" viewBox="0 0 10 10" width="9" height="9"><path d="m2.2 3.6 2.8 2.8 2.8-2.8" stroke="currentColor" stroke-width="1.55" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </main>
+  <script src="origins.js"></script>
+  <script src="channels.js"></script>
+  <script src="flow.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
