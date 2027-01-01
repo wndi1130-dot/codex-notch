@@ -1,120 +1,68 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/brand/hero-dark.svg">
+  <img src=".github/brand/hero-light.svg" alt="Codex Notch. 코덱스·클로드 상태를 화면 위 노치 하나에. 윈도우 화면 위 가운데에 검은 노치가 붙어 있고, 그 안에 AI 세션마다 상태 줄이 하나씩 있음. 내 답을 기다리는 줄에만 호박색 점이 켜져 있음." width="100%">
+</picture>
+
 # Codex Notch
 
-A privacy-first Windows notch for live Codex status, active sessions, rate limits, progress, and requests that need user attention.
+코덱스(Codex)와 클로드(Claude) 세션을 여러 개 띄워 두면 어느 쪽이 질문이나 승인을 기다리며 멈춰 있는지 놓치기 쉬움. 그래서 윈도우 화면 위 가운데에 작은 검은 노치를 띄우고, 세션마다 진행 상태와 남은 사용량을 한 줄씩 보이게 만들었음. 내 답이 필요한 세션에는 표시가 따로 붙어서 바로 눈에 들어옴.
 
-## Product contract
+[English](README.en.md) · [내려받기](https://github.com/wndi1130-dot/codex-notch/releases/latest) · [설치와 업데이트](docs/install-and-update.md) · [스모크 시험](docs/smoke-tests.md) · [Relay(후속 앱)](relay/README.md)
 
-- Reads Codex state locally; no prompt, reasoning, or session content is uploaded.
-- Opens a task with the official `codex://threads/<thread-id>` deep link.
-- Uses distinct visual signals for questions, command approvals, file approvals, permission requests, connector prompts, and confirmations.
-- Installs per user and runs as the current user (`asInvoker`), so normal launch and updates do not require UAC.
-- Keeps one self-healing notch window pinned above ordinary Windows apps, including Codex.
-- Registers Codex Notch as a per-user Windows login item. Login startup keeps the notch ready without forcing Codex to open.
-- A direct Codex Notch launch starts or activates Codex as its paired companion; duplicate notch instances are rejected.
+## 보여 주는 것
 
-## 스모크 돌리는 법
+- 지금 살아 있는 코덱스·클로드 세션이 생각 중인지, 작업 중인지, 기다리는 중인지, 끝났는지, 오류가 났는지 보여 줌.
+- 내 답이 필요할 때는 무슨 요청인지도 나눠 보여 줌. 질문, 선택, 명령 승인, 파일 변경 승인, 권한 승인, 앱 연결 확인, 확인으로 나뉨.
+- 사용량 한도, 진행률(계획 단계), 하위 작업, 바뀐 파일 수도 같이 나옴.
+- 노치나 알림에서 코덱스 작업을 공식 `codex://threads/<thread-id>` 링크로 바로 열 수 있음.
+- 다음 지시도 노치에서 바로 보낼 수 있음. 코덱스에는 `codex app-server`로 보내고, 클로드는 큐 파일에 적어 두면 `Stop` 훅이 다음 턴에 넘겨 줌.
 
-`scripts/smoke-*.mjs` 와 `scripts/measure-idle.mjs` 는 전부 CDP로 **이미 떠 있는** 노치에 붙는다. 앱을 띄우는 것은 스크립트의 일이 아니므로, 먼저 디버그 포트를 연 채로 기동해야 한다.
+클로드 세션 기록은 노치를 펼쳐 두면 2초마다, 접어 두면 5초마다 다시 읽음(`src/main/claude/claude-service.ts`).
 
-### 1. 디버그 포트로 기동
+## 시작하기
 
-```powershell
-npm run start:debug                          # 9223 포트, Codex는 같이 띄우지 않음
-npm run start:debug -- -Port 9333 -WithCodex # 포트 변경 + Codex 동반 실행
-```
+윈도우 x64용 설치본은 [최신 릴리스](https://github.com/wndi1130-dot/codex-notch/releases/latest)에 있음. `Codex-Notch-<버전>-x64.exe`를 실행하면 관리자 권한 없이 내 계정에만 `%LOCALAPPDATA%\Programs\CodexNotch`로 깔림. 묻지 않고 조용히 깔려면 `/S`를 붙이면 됨.
 
-Windows에서 GUI 프로세스를 터미널의 자식으로 띄우면 명령이 끝나는 순간 같이 죽는다. `scripts/start-debug.ps1` 은 `scripts/start-detached.ps1` 과 같은 방식으로 Explorer(ShellExecute)에 프로세스 생성을 맡겨 이를 피하고, 거기에 `--remote-debugging-port` 만 얹는다.
-
-노치는 중복 인스턴스를 거부한다. 이미 떠 있는 노치가 있으면 새 기동은 조용히 종료되므로, 포트를 바꾸려면 먼저 기존 노치를 끝내야 한다.
-
-붙을 준비가 됐는지는 이렇게 확인한다.
+소스에서 직접 빌드하려면 Node.js와 npm이 있어야 함.
 
 ```powershell
-curl.exe -s http://127.0.0.1:9223/json/list
+npm install
+npm run dist:win     # release\Codex-Notch-<version>-x64.exe 생성
 ```
 
-`"title": "Codex Notch"` 가 보이면 된다.
+개발할 때는 `npm run dev`로 띄우고 `npm test`로 시험을 돌림. 체크아웃에서 띄운 앱은 바로가기를 건드리지 않음. 시작메뉴·바탕화면·시작프로그램 바로가기는 설치본만 만듦.
 
-### 2. 스모크 실행
+자동 업데이트와 지우는 법은 [docs/install-and-update.md](docs/install-and-update.md)에 적어 뒀음. 클로드나 코덱스 세션이 시작될 때 노치가 꺼져 있으면 다시 띄워 주는 훅 설정도 같은 문서에 있음.
 
-첫 번째 인자는 언제나 포트이고 기본값은 9223이다. 각 스크립트는 `{ "passed": ... }` JSON을 stdout에 찍고, 실패하면 종료 코드 1로 끝난다.
+## 읽는 데이터
 
-```powershell
-node scripts/smoke-fold.mjs                 # 접기·펼치기 애니메이션과 창 크기
-node scripts/smoke-status-ring.mjs          # 액체 게이지(삭제된 링 구현이 남아있지 않은지 포함)
-node scripts/smoke-summary.mjs              # 요약 한 줄의 줄바꿈·잘림
-node scripts/smoke-session-access.mjs       # 세션 접근 등급과 선택
-node scripts/smoke-subtask-hierarchy.mjs    # 본작업/하위 작업 계층
-node scripts/smoke-render-performance.mjs   # 같은 데이터 재렌더 비용과 DOM 재사용
-node scripts/smoke-instruction-touch.mjs    # 지시 입력의 마우스·터치 동작
-node scripts/smoke-artifacts.mjs            # 산출물 카드
-node scripts/smoke-controls.mjs 9223 .codex/codex-notch-controls.png
-node scripts/smoke-live-telemetry.mjs       # 지금 떠 있는 실제 세션 값 대조
-```
+노치는 이 PC에 있는 파일만 읽음. 프롬프트나 세션 내용은 어디로도 보내지 않음.
 
-스크린샷을 남기는 스모크(`smoke-artifacts`, `smoke-subtask-hierarchy`)는 두 번째 인자로 저장 경로를 받고 `--no-capture` 로 촬영을 끌 수 있다. `smoke-fold.mjs` 는 두 번째 인자가 접힌 상태 유지 시간(ms), 세 번째가 스크린샷 경로다. `scripts/capture-expanded.mjs` 는 펼친 화면 캡처용이고 `--assert-active-layout` 을 주면 레이아웃 검사를 실패로 반영한다. 창 겹침 검사는 PowerShell 쪽 `scripts/smoke-window-guard.ps1` 이 따로 담당한다.
-
-가짜 스냅샷을 주입하는 스모크는 실행하는 동안 렌더러의 상태를 잠시 고정했다가 끝나면 실제 상태로 되돌린다. 도중에 스크립트가 죽어도 되돌아가지만(감시 타이머 포함), 화면이 이상해 보이면 노치를 접었다 펴거나 다시 기동하면 된다.
-
-### 3. 유휴 비용 실측
-
-```powershell
-npm run measure:idle                  # 9223 포트에서 60초
-node scripts/measure-idle.mjs 9223 120
-```
-
-관측 창 동안의 `notch:state` 수신 횟수, `render()` 호출 횟수, 애니메이션 프레임 콜백 수, 힙 증가, 메인 스레드 태스크 시간을 JSON으로 찍고 마지막에 사람이 읽을 요약 한 줄을 덧붙인다. 관측 중 활성 세션이 있었으면 `idleWindow: false` 와 함께 요약에 경고가 붙는다. 유휴 비용을 보려면 세션이 모두 끝난 뒤에 재야 한다.
-
-### 4. 종료
-
-노치를 펼친 뒤 오른쪽 아래 **종료** 버튼을 누르거나, 트레이 아이콘 메뉴의 **종료** 를 쓴다. 둘 다 앱이 스스로 정리하고 내려가므로 프로세스를 강제로 죽일 필요는 없다.
-
-## Development status
-
-The repository is in active MVP development. Release publication and X promotion are intentionally gated until the packaged app and rendered UI have passed local verification.
-
-## 설치와 실행
-
-설치본이 정본이다. 체크아웃에서 직접 띄우는 것은 개발용이고, 그때는 바로가기를
-건드리지 않는다 — 설치된 앱만 시작메뉴·바탕화면·시작프로그램 바로가기를 소유한다.
-
-```
-npm run dist:win
-```
-
-`release\Codex-Notch-<version>-x64.exe` 가 나온다. 실행하면 사용자 단위로
-`%LOCALAPPDATA%\Programs\CodexNotch` 에 설치된다(관리자 권한 불필요).
-무인 설치는 `/S`.
-
-설치본은 처음 뜰 때 세 곳에 바로가기를 만든다.
-
-| 위치 | 용도 |
+| 출처 | 쓰는 곳 |
 |---|---|
-| 시작메뉴 | 다시 켜기 |
-| 바탕화면 | 다시 켜기 |
-| 시작프로그램 | 로그인 시 자동 시작 (트레이에서 끌 수 있다) |
+| `~/.codex/sessions/**/*.jsonl` | 코덱스 세션 상태 |
+| `~/.claude/sessions/<pid>.json` | 살아 있는 클로드 세션 |
+| `~/.claude/projects/**/*.jsonl` | 클로드 세션 상태·서브에이전트·토큰 |
+| `~/.claude/tasks/<sid>/*.json` | 진행률 |
 
-제거는 설정 → 앱에서 `Codex Notch` 를 제거하거나
-`%LOCALAPPDATA%\Programs\CodexNotch\Uninstall CodexNotch.exe` 를 실행한다.
+코덱스 쪽 제어(모델 조회, 지시 보내기)는 `codex app-server`를 자식 프로세스로 띄워 stdio로 주고받음. 클로드의 남은 사용량은 디스크 어디에도 없어서 클로드 CLI가 찍어 주는 값을 읽음. 자격 증명 파일은 직접 열지 않음.
 
-### 에이전트를 켜면 노치가 살아난다
+## 못 하는 것
 
-`scripts/ensure-notch-running.mjs` 를 양쪽 에이전트의 `SessionStart` 훅에 걸어두면
-세션이 시작될 때 노치가 꺼져 있는 경우에만 다시 띄운다. 감시 프로세스는 없다.
+- 윈도우에서만 돌아감. 설치본도 x64 NSIS 하나만 만듦(`electron-builder.yml`).
+- 코덱스와 클로드가 남기는 로컬 파일을 읽어서 상태를 만드는 방식이라, 그 파일 형식이 바뀌면 상태가 틀리거나 비어 보일 수 있음.
+- 클로드 사용량을 확인하려면 CLI 프로세스를 하나 띄워야 하는데, 끝나기까지 30초에서 2분쯤 걸림. 그래서 펼쳐 있을 때는 20분, 접혀 있을 때는 60분에 한 번만 확인함.
+- 설치본은 새 릴리스가 나왔는지 보려고 GitHub에 접속함. 켜고 30초 뒤에 한 번 보고, 그 뒤로는 6시간마다 봄.
+- 아직 MVP 개발 중임. 최신 릴리스가 v0.2.2라서 그 뒤에 `main`에 들어온 변경은 설치본에 없을 수 있음.
 
-- 클로드: `~/.claude/settings.json` 의 `hooks.SessionStart`
-- 코덱스: `~/.codex/hooks.json` 의 `hooks.SessionStart`
+## 더 보기
 
-노치 생존 여부는 `%LOCALAPPDATA%\codex-notch\runtime.json` 의 pid 로 판정한다.
-프로세스를 열거하지 않으므로 훅 경로에서 수 밀리초면 끝난다.
-
-## 자동 업데이트
-
-설치본은 시작 30초 뒤와 이후 6시간마다 새 릴리스를 확인한다. 받는 것은 조용히
-background 에서 하고, **설치는 사용자가 종료할 때** 이뤄진다 — 노치는 일부러 안 보는
-창이라 업데이트가 앞으로 나서면 안 된다.
-
-릴리스는 `npm run dist:win -- --publish always` 로 올린다. `GH_TOKEN` 이 필요하다.
+- [설치·자동 시작·업데이트](docs/install-and-update.md)
+- [스모크 시험과 유휴 비용 실측](docs/smoke-tests.md)
+- [제품 약속(영문 원문)](docs/product-contract.md)
+- [사용량 표시 수정 기록(2026-09-17)](docs/usage-fix-20260917/05_results.md)
+- [디자인 컨셉 보드](docs/디자인컨셉_2026-08-01.html)
+- [Relay](relay/README.md)는 같은 저장소에 든 Rust·Tauri 후속 앱임. 세션이 어느 일꾼에게 무슨 일을 넘겼는지까지 보여 줌.
 
 ## 상표와 소속
 
@@ -128,16 +76,8 @@ background 에서 하고, **설치는 사용자가 종료할 때** 이뤄진다 
 각 마크의 권리는 해당 소유자에게 있다. 이 저장소의 MIT 라이선스는 여기 담긴 코드에
 적용되고 상표에는 적용되지 않는다.
 
-## 읽는 데이터
+## 라이선스
 
-노치는 이 기기의 로컬 파일만 읽는다. 어디로도 보내지 않는다.
+MIT 라이선스임. 자세한 내용은 [LICENSE](LICENSE)에 있고, 위 상표에는 적용되지 않음.
 
-| 출처 | 쓰는 곳 |
-|---|---|
-| `~/.codex/sessions/**/*.jsonl` | 코덱스 세션 상태 |
-| `~/.claude/sessions/<pid>.json` | 살아있는 클로드 세션 |
-| `~/.claude/projects/**/*.jsonl` | 클로드 세션 상태·서브에이전트·토큰 |
-| `~/.claude/tasks/<sid>/*.json` | 진행률 |
-
-코덱스 제어(모델 조회·지시 전송)는 `codex app-server` 자식 프로세스를 stdio 로 띄워
-쓴다. 클로드 지시는 큐 파일을 남기고 `Stop` 훅이 다음 턴에 전달한다.
+<sub>[귀제비](https://wndi1130-dot.github.io/)가 만들었음</sub>
